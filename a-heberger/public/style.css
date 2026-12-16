@@ -29,7 +29,7 @@ b, strong { font-weight: 700; } em { font-style: normal; color: var(--dim); }
 .item img { position: absolute; inset: 2px; width: calc(100% - 4px); height: calc(100% - 4px); }
 .item.full { background: #3a2c12; border-color: var(--gold); }
 .item.full img { width: 62%; height: 62%; inset: 0 auto auto 0; } .item.full img + img { inset: auto 0 0 auto; }
-.item.big { width: 46px; height: 46px; }
+.item.xl { width: 46px; height: 46px; }
 .stars { letter-spacing: -1px; text-shadow: 0 1px 3px #000; } .s1 { color: #d39a66; } .s2 { color: #eef4fa; } .s3 { color: #ffd84d; }
 .face { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: #37434e; font: 800 18px var(--sc); box-shadow: 0 0 0 2px var(--line); }
 .face img { width: 100%; height: 100%; object-fit: cover; }
@@ -112,6 +112,12 @@ kbd { font: 700 11px "Alegreya Sans"; margin-left: 6px; padding: 0 5px; border-r
 .sell { background: #8a2a22; border-radius: 8px; padding: 7px; font: 800 18px var(--sc); } .sell:hover { filter: brightness(1.2); }
 .itemcard { padding-top: 12px; } .itemcard .st { color: #b9d8ee; } .hint { color: var(--dim); }
 
+/* description au survol */
+#tip { position: absolute; z-index: 30; width: 290px; } #tip, #tip * { pointer-events: none !important; }
+#tip.on { background: #161c22; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 8px 26px #000a; }
+.c0 { --c: #b5483a; } .art.mob { background-color: #3a2a2c; background-size: auto 92%; background-repeat: no-repeat; background-position: center bottom; }
+.small { gap: 5px; padding-bottom: 10px; } .small .art { height: 84px; background-position: center 25%; } .small .art.mob { height: 110px; background-position: center bottom; }
+
 /* carrousel */
 #draft.on { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at 50% 43%, #0b1014e0 30%, #0b101466 62%, transparent 78%); }
 .mid { position: absolute; left: 472px; top: 270px; width: 400px; text-align: center; display: grid; gap: 8px; } .mid h2 { font-size: 34px; } .ord { display: flex; justify-content: center; gap: 7px; margin-top: 4px; } .ord span { opacity: .45; border-radius: 50%; } .ord .face { opacity: 1; } .ord .go { opacity: 1; box-shadow: 0 0 0 4px var(--gold); } .ord .ok { opacity: .9; filter: grayscale(1); }
@@ -121,7 +127,9 @@ kbd { font: 700 11px "Alegreya Sans"; margin-left: 6px; padding: 0 5px; border-r
 /* bandeau */
 #banner { position: absolute; left: 372px; top: 56px; width: 600px; text-align: center; pointer-events: none; } #banner > * { pointer-events: none; }
 .vs { display: inline-block; background: var(--panel); border-radius: 0 0 10px 10px; padding: 3px 18px 5px; }
-.res { margin: 150px auto 0; width: 330px; padding: 14px 10px 16px; border-radius: 14px; background: #10161bea; animation: pop .25s ease-out; } .res h2 { font-size: 46px; } .res.w h2 { color: var(--gold); } .res.l h2 { color: var(--bad); } .res p { font: 800 22px var(--sc); } .loot { display: flex; gap: 8px; justify-content: center; align-items: center; margin-top: 6px !important; }
+.vs.pve { background: #5a231cf2; } .vs.pve span { display: block; font-size: 14px; color: #ffd9b8; }
+.res { margin: 150px auto 0; width: 330px; padding: 14px 10px 16px; border-radius: 14px; background: #10161bea; animation: pop .25s ease-out; } .res h2 { font-size: 46px; } .res.w h2 { color: var(--gold); } .res.l h2 { color: var(--bad); } .res p { font: 800 22px var(--sc); } .res .none { font: 500 16px "Alegreya Sans"; color: var(--dim); } #banner .loot .item { pointer-events: auto; }
+.loot { display: flex; gap: 8px; justify-content: center; align-items: center; margin-top: 6px !important; }
 @keyframes pop { from { transform: scale(.7); opacity: 0; } }
 #toasts { position: absolute; left: 372px; bottom: 246px; width: 600px; display: grid; justify-items: center; gap: 5px; pointer-events: none; z-index: 8; } .toast { background: #10161bf0; border-radius: 8px; padding: 6px 16px; font-weight: 700; animation: pop .15s; pointer-events: none !important; } .toast.bad { background: #7c251ef5; }
 

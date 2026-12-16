@@ -1,8 +1,8 @@
 // Point d'entrée : état du jeu, messages du serveur, souris / doigt / clavier.
-import { UNITS, GAME_NAME } from '/shared/data.js';
+import { GAME_NAME, isComponent, combine } from '/shared/data.js';
 import { W, H, SHOP, cellAt, benchAt } from './geo.js';
 import { connect } from './net.js';
-import { loadImages, resize, drawScene, hits, Fight } from './render.js';
+import { loadImages, resize, drawScene, hits, spots, Fight } from './render.js';
 import { play } from './audio.js';
 import * as UI from './ui.js';
 
@@ -70,7 +70,7 @@ cv.addEventListener('pointerdown', (e) => {
     S.drag = h.uid ? { uid: h.uid, unit: h.unit, ...p, sx: p.x, sy: p.y } : { item: h.item, id: h.id, ...p, sx: p.x, sy: p.y };
     cv.setPointerCapture(e.pointerId);
   } else if (h) { S.info = h.uid ? { unit: h.unit } : { item: h.id }; S.selected = h.uid; }
-  else if (S.fight) { const k = S.fight.hits?.findLast((q) => inside(q, p)); if (k && UNITS[k.u.id]) S.info = { unit: k.u, live: k.u }; }
+  else if (S.fight) { const k = S.fight.hits?.findLast((q) => inside(q, p)); if (k) S.info = { unit: k.u, live: k.u }; }
   UI.render();
 });
 cv.addEventListener('pointermove', (e) => {
@@ -104,8 +104,33 @@ function moveUnit(uid, to) {
   put(u, to); if (o) put(o, from);
 }
 
-let mouse = { x: 0, y: 0 };
-addEventListener('pointermove', (e) => { mouse = pt(e); });
+let mouse = { x: 0, y: 0 }, over = null; // over : position à l'écran, seulement pour une vraie souris
+addEventListener('pointermove', (e) => { mouse = pt(e); over = e.pointerType === 'mouse' ? { x: e.clientX, y: e.clientY } : null; });
+document.documentElement.addEventListener('pointerleave', () => { over = null; });
+
+/** Ce qui se trouve sous la souris, pour la description au survol */
+function hovered() {
+  if (!over) return null;
+  const box = (h) => ({ l: h.x - h.w, r: h.x + h.w, t: h.y - h.h, b: h.y + h.h }), d = S.drag;
+  if (d?.active) { // un composant tenu au-dessus d'une unité : montre l'objet obtenu
+    const h = d.item !== undefined && d.over && hits.find((q) => q.uid === d.over), c = h && isComponent(d.id) && h.unit.items.find(isComponent);
+    return c ? { key: 'mix' + d.over, item: combine(c, d.id), box: box(h) } : null;
+  }
+  const e = document.elementFromPoint(over.x, over.y);
+  if (e && e !== cv) {
+    const q = e.closest('[data-item],[data-unit]');
+    if (!q) return null;
+    const a = pt({ clientX: q.getBoundingClientRect().left, clientY: q.getBoundingClientRect().top }), b = pt({ clientX: q.getBoundingClientRect().right, clientY: q.getBoundingClientRect().bottom });
+    return { key: 'el' + (q.dataset.item || q.dataset.unit) + Math.round(a.x) + ',' + Math.round(a.y), item: q.dataset.item, unit: q.dataset.unit, star: +q.dataset.star || 0, box: { l: a.x, t: a.y, r: b.x, b: b.y } };
+  }
+  if (!e || !S.phase || ['lobby', 'end'].includes(S.phase)) return null;
+  const h = hitAt(mouse);
+  if (h) return h.uid ? { key: 'u' + h.uid, mine: h.unit, box: box(h) } : { key: 'i' + h.item + h.id, item: h.id, stock: true, box: box(h) };
+  const k = S.fight?.hits?.findLast((q) => inside(q, mouse));
+  if (k) return { key: 'f' + k.u.key, live: k.u, box: box(k) };
+  const s = spots.findLast((q) => inside(q, mouse));
+  return s ? { key: 's' + (s.chest || s.mob.id) + s.x, chest: s.chest, has: s.has, mob: s.mob, box: box(s) } : null;
+}
 addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.repeat || e.ctrlKey || e.metaKey) return;
   const k = e.key.toLowerCase();
@@ -122,7 +147,7 @@ function frame(now) {
   requestAnimationFrame(frame); // demandé d'abord : une erreur d'affichage ne fige pas le jeu
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (S.phase && !['lobby'].includes(S.phase)) drawScene(S, dt);
-  if (now - lastTick > 100) { lastTick = now; UI.tick(); }
+  if (now - lastTick > 100) { lastTick = now; UI.tick(); UI.tip(hovered()); }
 }
 
 (async () => {

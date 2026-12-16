@@ -1,6 +1,6 @@
 // Une partie : salon d'attente, manches, boutique, carrousel, combats, éliminations.
 import {
-  UNITS, COMPONENTS, RULES, TRAITS, combine, isComponent, xpNeeded, sellValue, streakGold,
+  UNITS, COMPONENTS, RULES, TRAITS, combine, isComponent, xpNeeded, sellValue, streakGold, interestOf,
   traitsOf, monstersFor, roundType, roundsIn,
 } from '../shared/data.js';
 import { Sim, DT } from '../shared/sim.js';
@@ -92,7 +92,7 @@ export class Game {
       p.ready = false; p.note = null;
       if (!first) {
         const base = this.stage === 1 ? 2 : this.stage === 2 && this.round < 3 ? 2 + this.round : 5;
-        const inc = { base, interest: Math.min(5, Math.floor(p.gold / 10)), streak: this.stage > 1 ? streakGold(p.streak) : 0 };
+        const inc = { base, interest: interestOf(p.gold), streak: this.stage > 1 ? streakGold(p.streak) : 0 };
         p.gold += inc.base + inc.interest + inc.streak;
         p.income = inc;
         if (this.stage > 1 || this.round > 2) this.addXp(p, RULES.xpPerRound);
@@ -202,16 +202,19 @@ export class Game {
     const before = new Map(this.players.map((p) => [p.id, p.hp]));
     const pve = roundType(this.stage, this.round) === 'pve';
     const m = pve ? monstersFor(this.stage, this.round) : null;
+    // Même nombre d'objets pour tous les joueurs (les objets, eux, sont tirés pour chacun) ; rien en duel
+    let found = 0;
+    if (pve) { for (let i = 0; i < m.drops; i++) if (this.random() < m.chance) found++; found = Math.max(m.min, found); }
     const base = RULES.stageDamage[Math.min(this.stage, RULES.stageDamage.length - 1)];
     const settle = (p, won, foesLeft) => {
       const dmg = won ? 0 : pve ? (this.stage === 1 ? 0 : foesLeft) : base + foesLeft;
       p.hp = Math.max(0, p.hp - dmg);
       p.note = { won, dmg };
       if (pve) {
-        const n = won ? m.loot : Math.floor(m.loot / 2);
+        const n = won ? found : Math.floor(found / 2);
         p.note.items = [];
         for (let i = 0; i < n; i++) { const it = this.pick(COMPS); if (this.giveItem(p, it)) p.note.items.push(it); }
-        p.note.gold = won ? m.gold : 0;
+        p.note.gold = won ? m.gold + (m.drops - found) * 2 : 0;
         p.gold += p.note.gold;
       } else {
         if (won) { p.gold += 1; p.note.gold = 1; }
@@ -396,7 +399,7 @@ export class Game {
       type: this.stage ? roundType(this.stage, this.round) : null, fightsId: this.fightsId,
       left: this.phase === 'end' ? 0 : Math.max(0, this.deadline - t), total: this.deadline - this.phaseStart,
       players: this.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, bot: p.bot, connected: p.connected, hp: p.hp, level: p.level,
-        streak: p.streak, alive: p.alive, place: p.place, ready: p.ready, note: ['result', 'end'].includes(this.phase) ? p.note : null,
+        streak: p.streak, chests: interestOf(p.gold), alive: p.alive, place: p.place, ready: p.ready, note: ['result', 'end'].includes(this.phase) ? p.note : null,
         board: p.board, bench: p.bench, last: this.phase === 'end' ? p.last : undefined, traits: traitsOf(p.board) })),
       draft: this.draft && { offers: this.draft.offers, order: this.draft.order, released: this.draft.released, next: Math.max(0, this.draft.nextAt - t) },
       me: me && { gold: me.gold, xp: me.xp, xpNext: xpNeeded(me.level), shop: me.shop, locked: me.locked, items: me.items, income: me.income, merged: me.merged },

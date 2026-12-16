@@ -189,7 +189,7 @@ export function itemStats(id) {
 
 // ── Règles de la partie ──
 export const RULES = {
-  maxPlayers: 8, startHp: 100, benchSize: 9, itemMax: 10, shopSize: 5, maxLevel: 9,
+  maxPlayers: 8, startHp: 100, benchSize: 9, itemMax: 18, shopSize: 5, maxLevel: 9,
   planTime: 32, firstPlanTime: 25, draftStep: 4, draftLast: 8, resultTime: 4,
   reroll: 2, xpCost: 4, xpGain: 4, xpPerRound: 2,
   // XP nécessaire pour passer du niveau N au suivant
@@ -207,6 +207,8 @@ export function sellValue(u) {
   const c = UNITS[u.id].cost, n = [1, 3, 9][u.star - 1];
   return c === 1 || u.star === 1 ? c * n : c * n - 1;
 }
+// Coffres d'intérêts : un par tranche de 10 or gardée, 5 au maximum
+export const interestOf = (gold) => Math.min(5, Math.floor(gold / 10));
 export const streakGold = (s) => { s = Math.abs(s); return s >= 5 ? 3 : s >= 4 ? 2 : s >= 2 ? 1 : 0; };
 
 // Familles actives d'un groupe d'unités : { poison: {n, lvl}, ... } (lvl = palier 0 à 4)
@@ -219,17 +221,33 @@ export function traitsOf(units) {
   return out;
 }
 
-// ── Manches contre les créatures ── (rangées 3 à 5, 3 = première ligne)
-const M = (id, r, c, star = 1, hp = 1, ad = 1) => ({ id, r, c, star, items: [], neutral: true, hpMul: hp, adMul: ad });
+// ── Monstres ── (n'apparaissent jamais en boutique ; art : repères de l'image public/img/monstres/<id>.svg)
+const art = (bw, bh, ax = 210) => ({ w: 420, h: 420, ax, ay: 402, bw, bh });
+export const MOBS = {
+  gluant: { name: 'Gluant', role: 'Monstre', size: 62, hp: 160, ad: 14, as: 0.6, armor: 0, mr: 0, range: 1, mana: [0, 0], art: art(345, 316) },
+  golem: { name: 'Golem de pierre', role: 'Monstre', size: 100, hp: 1000, ad: 62, as: 0.55, armor: 40, mr: 20, range: 1, mana: [0, 90], art: art(410, 372),
+    ability: { name: 'Fracas', v: { d: [110], s: [0.75] }, txt: 'Frappe le sol : {d*} dégâts magiques aux ennemis adjacents et les étourdit {s} s.' } },
+  loup: { name: 'Loup des brumes', role: 'Monstre', size: 80, hp: 1150, ad: 78, as: 0.9, armor: 25, mr: 25, range: 1, mana: [0, 0], art: art(402, 362) },
+  rapace: { name: 'Rapace enragé', role: 'Monstre', size: 82, hp: 1500, ad: 105, as: 0.9, armor: 30, mr: 30, range: 1, mana: [0, 0], art: art(412, 396) },
+  dragon: { name: 'Dragon des cendres', role: 'Boss', size: 170, wide: 175, hp: 11000, ad: 230, as: 0.8, armor: 60, mr: 60, range: 2, mana: [30, 90], proj: 'fire', art: art(414, 394, 200),
+    ability: { name: 'Souffle de feu', v: { d: [420] }, txt: 'Crache un cône de flammes sur 3 cases : {d*} dégâts magiques.' } },
+  oeil: { name: 'Œil du Gouffre', role: 'Boss', size: 175, wide: 180, hp: 17000, ad: 300, as: 0.8, armor: 70, mr: 70, range: 4, mana: [30, 90], proj: 'void', art: art(410, 402),
+    ability: { name: 'Regard du Gouffre', v: { d: [600], s: [1] }, txt: 'Un rayon inflige {d*} dégâts magiques à tous les ennemis en ligne et les étourdit {s} s.' } },
+};
+for (const [id, m] of Object.entries(MOBS)) Object.assign(m, { id, cost: 0, traits: [] });
+
+// ── Manches de monstres ── (rangées 3 à 5, 3 = première ligne)
+// drops : butins de la manche ; chance : probabilité que chaque butin soit un objet (sinon 2 or) ; min : objets garantis
+const M = (id, r, c, hp = 1, ad = 1) => ({ id, r, c, star: 1, items: [], neutral: true, hpMul: hp, adMul: ad });
 export const MONSTERS = {
-  '1-2': { name: 'Spores égarées', loot: 1, gold: 1, units: [M('spore', 3, 2, 1, 0.2, 0.2), M('spore', 3, 4, 1, 0.2, 0.2)] },
-  '1-3': { name: 'Rôdeurs du marais', loot: 1, gold: 2, units: [M('spore', 3, 2, 1, 0.35, 0.3), M('spore', 3, 4, 1, 0.35, 0.3), M('croc', 4, 3, 1, 0.3, 0.3)] },
-  '1-4': { name: 'Nid de serpents', loot: 1, gold: 3, units: [M('croc', 3, 2, 1, 0.45, 0.4), M('croc', 3, 4, 1, 0.45, 0.4), M('croc', 4, 3, 1, 0.45, 0.4)] },
-  2: { name: 'Golem de vase', loot: 3, gold: 2, units: [M('gardien', 3, 3, 2, 1, 1), M('spore', 4, 2, 1), M('spore', 4, 4, 1)] },
-  3: { name: 'Couvée royale', loot: 3, gold: 3, units: [M('reine', 4, 3, 2, 1.3, 1), M('croc', 3, 2, 2), M('croc', 3, 4, 2), M('spore', 3, 3, 2)] },
-  4: { name: 'Meute de chimères', loot: 3, gold: 4, units: [M('chimere', 3, 1, 2), M('chimere', 3, 3, 2), M('chimere', 3, 5, 2), M('reine', 5, 3, 2)] },
-  5: { name: 'Seigneur du Néant', loot: 4, gold: 5, units: [M('invocateur', 5, 3, 2, 2, 1.2), M('gardien', 3, 2, 2, 2), M('gardien', 3, 4, 2, 2), M('illusionniste', 4, 2, 3), M('illusionniste', 4, 4, 3)] },
-  6: { name: 'Empereur déchu', loot: 4, gold: 6, units: [M('empereur', 3, 3, 2, 3, 2), M('gardien', 3, 2, 3, 2), M('gardien', 3, 4, 3, 2), M('sorciere', 5, 2, 2, 2), M('sorciere', 5, 4, 2, 2)] },
+  '1-2': { name: 'Gluants', drops: 1, chance: 0.6, min: 0, gold: 1, units: [M('gluant', 3, 2), M('gluant', 3, 4)] },
+  '1-3': { name: 'Bande de gluants', drops: 1, chance: 0.6, min: 0, gold: 2, units: [M('gluant', 3, 2, 1.4), M('gluant', 3, 4, 1.4), M('gluant', 4, 3, 1.4)] },
+  '1-4': { name: 'Nuée de gluants', drops: 2, chance: 0.6, min: 1, gold: 3, units: [M('gluant', 3, 2, 2, 1.6), M('gluant', 3, 4, 2, 1.6), M('gluant', 4, 3, 2.2, 1.6)] },
+  2: { name: 'Golems de pierre', drops: 4, chance: 0.7, min: 2, gold: 2, units: [M('golem', 3, 3, 2, 1.6), M('golem', 4, 2, 1.4, 1.4), M('golem', 4, 4, 1.4, 1.4)] },
+  3: { name: 'Meute de loups', drops: 4, chance: 0.7, min: 2, gold: 3, units: [M('loup', 3, 3, 2.5, 2), ...[[3, 1], [3, 5], [4, 2], [4, 4]].map(([r, c]) => M('loup', r, c, 1.7, 1.7))] },
+  4: { name: 'Rapaces enragés', drops: 4, chance: 0.7, min: 2, gold: 4, units: [M('rapace', 3, 3, 4, 2.6), ...[[3, 1], [3, 5], [4, 2], [4, 4]].map(([r, c]) => M('rapace', r, c, 2, 2))] },
+  5: { name: 'Dragon des cendres', drops: 5, chance: 0.75, min: 3, gold: 5, units: [M('dragon', 4, 3, 2, 2)] },
+  6: { name: 'Œil du Gouffre', drops: 5, chance: 0.75, min: 3, gold: 6, units: [M('oeil', 4, 3, 2, 2)] },
 };
 export const monstersFor = (stage, round) => MONSTERS[stage + '-' + round] || MONSTERS[Math.min(stage, 6)];
 

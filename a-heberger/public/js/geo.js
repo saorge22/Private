@@ -7,9 +7,12 @@ export const ROWG = [
 export const cell = (r, c) => { const g = ROWG[r]; return { x: g.x + g.dx * c, y: g.y, s: g.dx / 90.3 }; };
 export const BENCH = Array.from({ length: 9 }, (_, i) => ({ x: 302 + i * 82.6, y: 625, s: 0.82 }));
 export const BENCH_TOP = Array.from({ length: 9 }, (_, i) => ({ x: 911 - i * 59.2, y: 148, s: 0.56 }));
-// Les 5 socles de pierre à gauche, puis une seconde colonne si on garde plus d'objets
-export const ITEMS = [[330, 272], [319, 313], [308, 357], [298, 401], [286, 448]].flatMap((p, i, l) => (i < 4 ? [p] : [p, ...l.map(([x, y]) => [x - 48, y])]))
-  .map(([x, y]) => ({ x, y }));
+// Coffres d'intérêts sur les socles de pierre : les miens à gauche (le premier en bas), ceux de l'adversaire à droite
+export const CHESTS = [[286, 448], [298, 401], [308, 357], [319, 313], [330, 272]].map(([x, y]) => ({ x, y }));
+export const CHESTS_TOP = [[974, 230], [985, 269], [994, 308], [1004, 352], [1015, 393]].map(([x, y]) => ({ x, y }));
+// Réserve d'objets : 2 colonnes de 5, puis la dalle de pierre s'il y en a plus de 10
+export const ITEMS = [...Array.from({ length: 10 }, (_, i) => ({ x: 218 + (i % 2) * 37, y: 236 + (i >> 1) * 38 })),
+  ...Array.from({ length: 8 }, (_, i) => ({ x: 232 + (i % 4) * 34, y: 506 + (i >> 2) * 34 }))];
 export const SHOP = { x: 170, y: 664, w: 1004, h: 152 };
 
 export function hexPath(ctx, r, c, k = 1) {

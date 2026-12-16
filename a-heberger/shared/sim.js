@@ -4,7 +4,7 @@
 //  à partir des mêmes données et de la même graine (seed).
 //  → Rien d'aléatoire hors de rng(), et pas de Math.sin/pow/hypot ici.
 // ─────────────────────────────────────────────────────────────
-import { UNITS, SPIDERLING, TRAITS, STAR_HP, STAR_AD, POISON_MAX, itemStats, traitsOf } from './data.js';
+import { UNITS, MOBS, SPIDERLING, TRAITS, STAR_HP, STAR_AD, POISON_MAX, itemStats, traitsOf } from './data.js';
 
 export const ROWS = 6, COLS = 7, DT = 0.05;
 const OVERTIME = 30, MAX_TIME = 45, MOVE_TIME = 0.42;
@@ -57,7 +57,7 @@ export class Sim {
   }
 
   add(src, side, pos, over) {
-    const d = over?.def || UNITS[src.id], s = src.star - 1;
+    const d = over?.def || UNITS[src.id] || MOBS[src.id], s = src.star - 1;
     const u = {
       key: this.nextUid++, uid: src.uid ?? null, id: src.id, def: d, star: src.star, side, r: pos.r, c: pos.c,
       items: (src.items || []).slice(), summon: !!over, neutral: !!src.neutral, ghost: over?.ghost || false, alive: true,
@@ -517,6 +517,29 @@ export const ABILITIES = {
       if (f.alive && f.untarget <= s.t && f.hp < (f.maxHp * a.x('x')) / 100) { s.emit('fx', { k: 'slash', key: f.key, n: 0, col: 'poison' }); s.deal(u, f, f.hp + s.shieldOf(f) + 1, 'true'); }
     }
     s.heal(u, (u.maxHp * a.x('h') * list.length) / 100);
+  },
+  // ── Monstres ──
+  golem(s, u, tg, a) {
+    s.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 1, col: 'mud' });
+    s.around(u, 1, s.foes(u)).forEach((f) => { s.stun(f, a.x('s')); a.hit(f, a.p('d')); });
+  },
+  dragon(s, u, tg, a) {
+    const [x0, y0] = px(u), [x1, y1] = px(tg);
+    const L = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) || 1, dx = (x1 - x0) / L, dy = (y1 - y0) / L;
+    s.emit('fx', { k: 'breath', key: u.key, to: tg.key, r: u.r, c: u.c, r2: tg.r, c2: tg.c, col: 'fire' });
+    for (const f of s.around(u, 3, s.foes(u))) {
+      const [x, y] = px(f), vx = x - x0, vy = y - y0, l = Math.sqrt(vx * vx + vy * vy) || 1;
+      if ((vx * dx + vy * dy) / l > 0.7) a.hit(f, a.p('d'));
+    }
+  },
+  oeil(s, u, tg, a) {
+    const [x0, y0] = px(u), [x1, y1] = px(tg);
+    const L = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) || 1, dx = (x1 - x0) / L, dy = (y1 - y0) / L;
+    s.emit('fx', { k: 'beam', from: u.key, r: u.r, c: u.c, r2: tg.r, c2: tg.c });
+    for (const f of s.foes(u)) {
+      const [x, y] = px(f), vx = x - x0, vy = y - y0;
+      if (vx * dx + vy * dy > 0 && Math.abs(vx * dy - vy * dx) < 0.55) { s.stun(f, a.x('s')); a.hit(f, a.p('d')); }
+    }
   },
   archimage(s, u, tg, a) {
     s.emit('fx', { k: 'time', key: u.key, dur: a.x('s') });

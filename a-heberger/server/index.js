@@ -62,7 +62,7 @@ const server = http.createServer(async (req, res) => {
     const file = normalize(join(base, shared ? path.slice(7) : path));
     if (!file.startsWith(base + sep) || !MIME[extname(file)]) return json(404, { error: 'introuvable' });
     const data = await readFile(file);
-    const asset = /\.(webp|jpg|woff2)$/.test(file) || path.startsWith('/vendor/');
+    const asset = /\.(webp|jpg|svg|woff2)$/.test(file) || path.startsWith('/vendor/');
     res.writeHead(200, { 'Content-Type': MIME[extname(file)], 'Cache-Control': asset ? 'public, max-age=86400' : 'no-cache' });
     res.end(data);
   } catch { json(404, { error: 'introuvable' }); }

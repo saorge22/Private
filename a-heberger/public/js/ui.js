@@ -1,5 +1,5 @@
 // Interface autour du plateau : boutique, joueurs, familles, fiches, carrousel, écrans.
-import { UNITS, TRAITS, RULES, COMPONENTS, COMBOS, GAME_NAME, STAR_HP, STAR_AD, isComponent, itemInfo, itemStats, traitsOf, sellValue, roundType, roundsIn, monstersFor } from '/shared/data.js';
+import { UNITS, MOBS, TRAITS, RULES, COMPONENTS, COMBOS, GAME_NAME, STAR_HP, STAR_AD, isComponent, itemInfo, itemStats, traitsOf, sellValue, roundType, roundsIn, monstersFor, interestOf } from '/shared/data.js';
 import { S, send, view, self } from './main.js';
 import { play, isMuted, toggleMute } from './audio.js';
 
@@ -21,13 +21,13 @@ function el(tag, props, ...kids) {
 }
 const pic = (src, cls) => el('img' + (cls ? '.' + cls : ''), { src, alt: '', draggable: 'false' });
 const coin = () => el('i.coin');
-const itemEl = (id, cls = '') => el('span.item' + (isComponent(id) ? '' : '.full') + cls, { title: itemInfo(id).name }, (isComponent(id) ? [id] : COMBOS[id].from).map((c) => pic(`/img/items/${c}.svg`)));
+const itemEl = (id, cls = '') => el('span.item' + (isComponent(id) ? '' : '.full') + cls, { 'data-item': id }, (isComponent(id) ? [id] : COMBOS[id].from).map((c) => pic(`/img/items/${c}.svg`)));
 const stars = (n) => el('span.stars.s' + n, {}, '★'.repeat(n));
 const face = (p, cls = '') => { const s = el('span.face' + cls, {}, p.bot ? pic('/img/trait-' + (p.id.slice(3) % 2 ? 'magicien' : 'poison') + '.webp') : (p.name[0] || '?').toUpperCase());
   if (p.avatar) { const i = pic(p.avatar); i.onload = () => s.replaceChildren(i); } return s; };
 
 const box = {};
-for (const k of ['top', 'traits', 'meter', 'players', 'shop', 'side', 'info', 'draft', 'banner', 'toasts', 'screen']) ui.append((box[k] = el('div', { id: k })));
+for (const k of ['top', 'traits', 'meter', 'players', 'shop', 'side', 'info', 'draft', 'banner', 'toasts', 'screen', 'tip']) ui.append((box[k] = el('div', { id: k })));
 const keys = {};
 /** Ne reconstruit une zone que si ses données ont changé (sinon les clics se perdent) */
 function zone(name, data, build) {
@@ -47,7 +47,7 @@ export const act = {
 
 // ── Textes des capacités, avec les valeurs selon les étoiles ──
 function abilityText(id, star, ap = 100) {
-  const a = UNITS[id].ability, out = [];
+  const a = (UNITS[id] || MOBS[id]).ability, out = [];
   let i = 0;
   for (const m of a.txt.matchAll(/\{(\w+)(\*?)\}/g)) {
     out.push(a.txt.slice(i, m.index)); i = m.index + m[0].length;
@@ -61,27 +61,54 @@ function abilityText(id, star, ap = 100) {
 const STAT = { ad: ['attaque', '%'], as: ['vitesse d’attaque', '%'], ap: ['puissance', ''], mana: ['mana de départ', ''], armor: ['armure', ''], mr: ['résistance magique', ''], hp: ['PV', ''], range: ['portée', ''] };
 const statText = (id) => Object.entries(itemStats(id)).map(([k, v]) => `+${v}${STAT[k][1] ? ' ' + STAT[k][1] : ''} ${STAT[k][0]}`).join(', ');
 
-function unitCard(id, { star = 0, items = [], live, unit } = {}) {
-  const u = UNITS[id], s = (star || 1) - 1;
+function unitCard(id, { star = 0, items = [], live, unit, mob, tip } = {}) {
+  const u = live?.def || UNITS[id] || MOBS[id], s = (star || 1) - 1;
   const st = { hp: 0, ad: 0, as: 0, ap: 0, armor: 0, mr: 0, mana: 0, range: 0 };
   items.forEach((i) => { const x = itemStats(i); for (const k in x) st[k] += x[k]; });
   const mage = star && unit && !live && S.viewed && u.traits.includes('magicien') ? TRAITS.magicien.ap[traitsOf(S.viewed.board).magicien.lvl] : 0;
   const ap = live ? Math.round(live.ap) : 100 + st.ap + mage;
-  const hp = Math.round(u.hp * STAR_HP[s] + st.hp), ad = Math.round(u.ad * STAR_AD[s] * (1 + (live ? live.adPct : st.ad) / 100));
+  const hp = Math.round(u.hp * STAR_HP[s] * (mob?.hpMul || 1) + st.hp), ad = Math.round((live ? live.baseAd : u.ad * STAR_AD[s] * (mob?.adMul || 1)) * (1 + (live ? live.adPct : st.ad) / 100));
   const row = (n, v) => el('span', {}, el('em', {}, n), el('b', {}, v));
-  const mine = unit && S.viewed?.id === S.you && self()?.alive && !live && !(S.phase === 'combat' && self().board.some((x) => x.uid === unit.uid));
-  return el('div.card.c' + u.cost, {},
-    el('div.art', { style: `background-image:url(/img/cards/${id}.webp)` }, el('span.cost', {}, coin(), u.cost), star ? stars(star) : null),
+  const mine = !tip && unit && S.viewed?.id === S.you && self()?.alive && !live && !(S.phase === 'combat' && self().board.some((x) => x.uid === unit.uid));
+  const monster = !UNITS[id];
+  return el('div.card.c' + u.cost + (tip ? '.small' : ''), {},
+    el('div.art' + (monster ? '.mob' : ''), { style: `background-image:url(${MOBS[id] ? `/img/monstres/${id}.svg` : `/img/cards/${monster ? 'reine' : id}.webp`})` }, monster ? null : el('span.cost', {}, coin(), u.cost), star && !monster ? stars(star) : null),
     el('h3', {}, u.name),
     el('p.tags', {}, u.traits.map((t) => el('span', { style: `color:${TRAITS[t].color}` }, pic(`/img/trait-${t}.webp`), TRAITS[t].name)), el('span.role', {}, u.role)),
-    el('div.stats', {}, row('PV', live ? `${Math.max(0, Math.ceil(live.hp))}/${live.maxHp}` : hp), row('Attaque', ad), row('Vitesse', (u.as * (1 + st.as / 100)).toFixed(2).replace('.', ',')), row('Puissance', ap), row('Armure', u.armor + st.armor), row('Rés. mag.', u.mr + st.mr), row('Portée', u.range + st.range), row('Mana', `${u.mana[0] + st.mana}/${u.mana[1]}`)),
-    el('div.ability', {}, el('h4', {}, u.ability.name), el('p', {}, abilityText(id, star, ap))),
+    el('div.stats', {}, row('PV', live ? `${Math.max(0, Math.ceil(live.hp))}/${live.maxHp}` : hp), row('Attaque', ad), row('Vitesse', (u.as * (1 + st.as / 100)).toFixed(2).replace('.', ',')), row('Puissance', ap), row('Armure', u.armor + st.armor), row('Rés. mag.', u.mr + st.mr), row('Portée', u.range + st.range), u.mana[1] ? row('Mana', live ? `${Math.floor(live.mana)}/${live.maxMana}` : `${u.mana[0] + st.mana}/${u.mana[1]}`) : null),
+    u.ability && u.mana[1] ? el('div.ability', {}, el('h4', {}, 'Sort : ' + u.ability.name), el('p', {}, abilityText(id, star, ap))) : null,
     items.map((i) => el('div.irow', {}, itemEl(i), el('p', {}, el('b', {}, itemInfo(i).name), ' ', itemInfo(i).txt || statText(i)))),
     mine ? el('button.sell', { onclick: () => { send({ t: 'sell', uid: unit.uid }); play('sell'); S.info = null; S.selected = null; render(); } }, 'Vendre ', coin(), sellValue(unit)) : null);
 }
+function itemTip(id, stock) {
+  const c = itemInfo(id);
+  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.xl'), el('h3', {}, c.name)), el('p.st', {}, statText(id)), c.txt ? el('p', {}, c.txt) : null,
+    isComponent(id) ? el('p.hint', {}, 'Composant : mets-en 2 sur la même unité pour créer un objet puissant.' + (stock ? ' Clique dessus pour voir les recettes.' : ''))
+      : stock ? el('p.hint', {}, 'Glisse-le sur une unité.') : null);
+}
+let tipKey = null, tipAt = null;
+/** Description au survol de la souris ; t vient de hovered() dans main.js */
+export function tip(t) {
+  const i = S.info;
+  if (t && i && !S.drag?.active && ((t.mine && i.unit?.uid === t.mine.uid) || (t.live && i.live === t.live) || (t.item && i.item === t.item) || (t.unit && i.id === t.unit))) t = null; // déjà ouvert à droite
+  const u = t?.mine, l = t?.live;
+  zone('tip', t ? [t.key, t.has, t.item, u && [u.star, u.items, S.viewed && traitsOf(S.viewed.board).magicien.lvl], l && [Math.ceil(l.hp), Math.floor(l.mana), Math.round(l.ap), Math.round(l.adPct), l.items]] : null, () =>
+    t.chest ? el('div.card.itemcard', {}, el('h3', {}, `Coffre de ${t.chest * 10} or`), el('p', {}, t.chest <= t.has ? '+1 or au début de chaque manche tant que ce coffre reste là.' : `Apparaît avec ${t.chest * 10} or en réserve et rapporte +1 or par manche.`), el('p.st', {}, `Intérêts actuels : +${t.has} or par manche (5 au maximum)`))
+      : t.item ? itemTip(t.item, t.stock)
+        : u ? unitCard(u.id, { star: u.star, items: u.items, unit: u, tip: true })
+          : l ? unitCard(l.id, { star: l.star, items: l.items, live: l, unit: l, tip: true })
+            : t.mob ? unitCard(t.mob.id, { star: 1, mob: t.mob, tip: true })
+              : unitCard(t.unit, { star: t.star, tip: true }));
+  if (!t) { tipKey = null; return; }
+  if (tipKey !== t.key) { tipKey = t.key; tipAt = t.box; } // reste en place même si l'unité bouge
+  const e = box.tip, w = e.offsetWidth, h = e.offsetHeight, b = tipAt, clamp = (v, m) => Math.max(8, Math.min(m, v));
+  let x = b.r + 12, y = (b.t + b.b) / 2 - h / 2;
+  if (b.t > 650 && !t.mine) { x = (b.l + b.r) / 2 - w / 2; y = b.t - h - 10; } else if (x + w > 1336) x = b.l - w - 12;
+  e.style.left = clamp(x, 1336 - w) + 'px'; e.style.top = clamp(y, 808 - h) + 'px';
+}
 function itemCard(id) {
   const c = itemInfo(id);
-  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.big'), el('h3', {}, c.name)), el('p.st', {}, statText(id)), c.txt ? el('p', {}, c.txt) : null,
+  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.xl'), el('h3', {}, c.name)), el('p.st', {}, statText(id)), c.txt ? el('p', {}, c.txt) : null,
     isComponent(id) ? [el('h4', {}, 'Se combine avec'), Object.entries(COMBOS).filter(([, x]) => x.from.includes(id)).map(([k, x]) => { const o = x.from[0] === id ? x.from[1] : x.from[0]; return el('div.irow', {}, itemEl(o), el('i.arrow', {}, '→'), itemEl(k), el('p', {}, el('b', {}, x.name), ' ', x.txt)); })]
       : el('p.hint', {}, 'Glisse-le sur une unité.'));
 }
@@ -111,7 +138,7 @@ function topBar() {
   const n = roundsIn(S.stage), ICON = { draft: '◎', pve: '☠', pvp: '⚔' };
   zone('top', [S.stage, S.round, S.phase, S.off], () => [
     el('div.round', {}, el('b', {}, `${S.stage}-${S.round}`),
-      el('div.pips', {}, Array.from({ length: n }, (_, i) => el('span' + (i + 1 === S.round ? '.now' : i + 1 < S.round ? '.past' : ''), { title: { draft: 'Carrousel', pve: 'Créatures', pvp: 'Duel' }[roundType(S.stage, i + 1)] }, ICON[roundType(S.stage, i + 1)])))),
+      el('div.pips', {}, Array.from({ length: n }, (_, i) => el('span' + (i + 1 === S.round ? '.now' : i + 1 < S.round ? '.past' : ''), { title: { draft: 'Carrousel', pve: 'Monstres', pvp: 'Duel' }[roundType(S.stage, i + 1)] }, ICON[roundType(S.stage, i + 1)])))),
     el('div.timer', {}, el('i#bar')),
     S.off ? el('div.off', {}, 'Connexion perdue, nouvelle tentative…') : null]);
 }
@@ -139,7 +166,7 @@ function traitsPanel() {
       const T = TRAITS[id];
       return el('div.trait.l' + t.lvl, { tabindex: 0 }, el('span.ic', {}, pic(`/img/trait-${id}.webp`)), el('span', {}, el('b', {}, T.name), el('span.steps', {}, T.steps.map((s, i) => el('i' + (i + 1 === t.lvl ? '.on' : ''), {}, s)))), el('strong', {}, t.n),
         el('div.tip', {}, el('h4', {}, T.name), el('p', {}, T.txt), T.steps.map((s, i) => el('p' + (i + 1 === t.lvl ? '.on' : '.off'), {}, el('b', {}, `(${s}) `), T.stepTxt[i])),
-          el('div.mini', {}, Object.values(UNITS).filter((u) => u.traits.includes(id)).map((u) => el('span.c' + u.cost + (p.board.some((x) => x.id === u.id) ? '' : '.no'), { title: u.name, style: `background-image:url(/img/cards/${u.id}.webp)` })))));
+          el('div.mini', {}, Object.values(UNITS).filter((u) => u.traits.includes(id)).map((u) => el('span.c' + u.cost + (p.board.some((x) => x.id === u.id) ? '' : '.no'), { 'data-unit': u.id, style: `background-image:url(/img/cards/${u.id}.webp)` })))));
     })]);
 }
 
@@ -153,7 +180,7 @@ function shopPanel(me) {
     el('div.bar', {},
       el('div.lvl', {}, 'Niveau ', el('b', {}, me.level), me.level < RULES.maxLevel ? el('span.xp', {}, el('i', { style: `width:${(100 * m.xp) / m.xpNext}%` }), el('em', {}, `${m.xp}/${m.xpNext}`)) : el('em', {}, ' max')),
       el('div.odds', { title: 'Chances de chaque coût en boutique' }, RULES.odds[me.level].map((o, i) => el('span.c' + (i + 1), {}, o + ' %'))),
-      el('div.gold', {}, coin(), el('b', {}, m.gold), el('em', { title: 'Intérêts : +1 or par tranche de 10 (5 max)' }, `+${Math.min(5, Math.floor(m.gold / 10))} intérêts`)),
+      el('div.gold', {}, coin(), el('b', {}, m.gold), el('em', { title: 'Intérêts : +1 or par tranche de 10 (5 max)' }, `+${interestOf(m.gold)} intérêts`)),
       el('button.lock' + (m.locked ? '.on' : ''), { onclick: () => { play('click'); send({ t: 'lock' }); }, title: 'Garder cette boutique pour la manche suivante' }, m.locked ? 'Verrouillée' : 'Verrouiller')),
     el('div.row', {},
       el('div.btns', {},
@@ -162,7 +189,7 @@ function shopPanel(me) {
       m.shop.map((id, i) => {
         if (!id) return el('div.sc.empty');
         const u = UNITS[id], n = owned[id] || 0;
-        return el('div.sc.c' + u.cost + (m.gold < u.cost ? '.poor' : '') + (n >= 2 ? '.up' : n ? '.own' : ''), {},
+        return el('div.sc.c' + u.cost + (m.gold < u.cost ? '.poor' : '') + (n >= 2 ? '.up' : n ? '.own' : ''), { 'data-unit': id },
           el('button.buy', { onclick: () => act.buy(i), 'aria-label': `Acheter ${u.name}, ${u.cost} or`, style: `background-image:url(/img/cards/${id}.webp)` },
             el('span.tr', {}, u.traits.map((t) => el('span', {}, pic(`/img/trait-${t}.webp`), TRAITS[t].name))),
             n >= 2 ? el('span.mk', {}, '★★ !') : n ? el('span.mk', {}, '★'.repeat(n)) : null,
@@ -183,7 +210,7 @@ function draftPanel(me) {
       el('div.ord', {}, d.order.map((id, i) => { const p = S.players.find((x) => x.id === id); return el('span' + (d.offers.some((o) => o.by === id) ? '.ok' : i < d.released ? '.go' : ''), { title: p.name }, face(p)); }))),
     d.offers.map((o, i) => {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2, u = UNITS[o.id], by = S.players.find((p) => p.id === o.by);
-      return el('button.of.c' + u.cost + (o.by ? '.taken' : can ? '.can' : ''), { style: `left:${672 + Math.cos(a) * 345}px;top:${352 + Math.sin(a) * 205}px`, onclick: () => { if (can && !o.by) { play('buy'); send({ t: 'pick', i }); } else { S.info = { id: o.id }; render(); } } },
+      return el('button.of.c' + u.cost + (o.by ? '.taken' : can ? '.can' : ''), { 'data-unit': o.id, style: `left:${672 + Math.cos(a) * 345}px;top:${352 + Math.sin(a) * 205}px`, onclick: () => { if (can && !o.by) { play('buy'); send({ t: 'pick', i }); } else { S.info = { id: o.id }; render(); } } },
         el('span.pic', { style: `background-image:url(/img/cards/${o.id}.webp)` }), el('b', {}, u.name), itemEl(o.item), by ? el('span.by', {}, face(by)) : null);
     })];
   });
@@ -192,11 +219,14 @@ function draftPanel(me) {
 function bannerPanel() {
   const f = S.fights?.fights.find((x) => x.a === S.viewed?.id || (x.b === S.viewed?.id && !x.ghost));
   const note = S.phase === 'result' && S.viewed?.note;
-  zone('banner', f ? [f.a, f.b, S.viewed.id, note] : null, () => {
+  const soon = !f && S.phase === 'plan' && S.type === 'pve';
+  zone('banner', soon ? ['pve', S.stage, S.round] : f ? [f.a, f.b, S.viewed.id, note] : null, () => {
+    if (soon) return el('div.vs.pve', {}, 'Manche de monstres : ', el('b', {}, monstersFor(S.stage, S.round).name), el('span', {}, 'Bats-les pour tenter de gagner des objets'));
     const opp = f.b === null ? null : S.players.find((p) => p.id === (f.a === S.viewed.id ? f.b : f.a));
-    return [el('div.vs', {}, 'contre ', el('b', {}, opp ? opp.name + (f.ghost ? ' (fantôme)' : '') : monstersFor(S.stage, S.round).name)),
+    return [el('div.vs' + (f.b === null ? '.pve' : ''), {}, 'contre ', el('b', {}, opp ? opp.name + (f.ghost ? ' (fantôme)' : '') : monstersFor(S.stage, S.round).name)),
       note ? el('div.res' + (note.won ? '.w' : '.l'), {}, el('h2', {}, note.won ? 'Victoire' : 'Défaite'), note.dmg ? el('p', {}, `−${note.dmg} PV`) : null,
-        note.gold || note.items?.length ? el('p.loot', {}, note.gold ? [coin(), '+' + note.gold] : null, (note.items || []).map((i) => itemEl(i))) : null) : null];
+        note.gold || note.items?.length ? el('p.loot', {}, note.gold ? [coin(), '+' + note.gold] : null, (note.items || []).map((i) => itemEl(i))) : null,
+        note.items && !note.items.length ? el('p.none', {}, 'Pas d’objet cette fois') : null) : null];
   });
 }
 
@@ -221,7 +251,7 @@ export function tick() {
   const l = F.sim.units.filter((u) => F.side(u) === 0 && u.dmg > 0), by = {};
   l.forEach((u) => { const k = u.summon ? (u.ghost ? 'illusionniste' : 'reine') : u.id + u.key; (by[k] ??= { id: u.summon ? (u.ghost ? 'illusionniste' : 'reine') : u.id, n: 0 }).n += u.dmg; });
   const top = Object.values(by).sort((a, c) => c.n - a.n).slice(0, 6), mx = top[0]?.n || 1;
-  zone('meter', top.length ? top.map((x) => [x.id, Math.round(x.n / 10)]) : null, () => [el('h4', {}, 'Dégâts'), top.map((x) => el('div', {}, el('span', { style: `background-image:url(/img/cards/${x.id}.webp)` }), el('i', { style: `width:${(90 * x.n) / mx}px` }), el('b', {}, Math.round(x.n))))]);
+  zone('meter', top.length ? top.map((x) => [x.id, Math.round(x.n / 10)]) : null, () => [el('h4', {}, 'Dégâts'), top.map((x) => el('div', {}, el('span', { 'data-unit': x.id, style: `background-image:url(/img/cards/${x.id}.webp)` }), el('i', { style: `width:${(90 * x.n) / mx}px` }), el('b', {}, Math.round(x.n))))]);
 }
 
 export function toast(msg, cls = '') {
@@ -257,7 +287,7 @@ function endScreen() {
   const l = S.players.slice().sort((a, b) => a.place - b.place), me = self();
   zone('screen', ['end', l.map((p) => [p.id, p.place])], () => [
     el('h1', {}, me ? (me.place === 1 ? 'Victoire !' : `${me.place}e sur ${l.length}`) : 'Partie terminée'),
-    el('div.rank', {}, l.map((p) => el('div' + (p.id === S.you ? '.me' : ''), {}, el('strong', {}, p.place), face(p), el('b', {}, p.name), el('span.team', {}, (p.last || p.board).map((u) => el('i.c' + UNITS[u.id].cost, { title: `${UNITS[u.id].name} ${u.star}★`, style: `background-image:url(/img/cards/${u.id}.webp)` })))))),
+    el('div.rank', {}, l.map((p) => el('div' + (p.id === S.you ? '.me' : ''), {}, el('strong', {}, p.place), face(p), el('b', {}, p.name), el('span.team', {}, (p.last || p.board).map((u) => el('i.c' + UNITS[u.id].cost, { 'data-unit': u.id, 'data-star': u.star, style: `background-image:url(/img/cards/${u.id}.webp)` })))))),
     me ? el('button.big', { onclick: () => send({ t: 'again' }) }, 'Rejouer') : null]);
 }
 

@@ -1,8 +1,8 @@
 // Dessin du plateau : unités, combats, effets des capacités.
-import { UNITS, COMPONENTS, COMBOS, isComponent } from '/shared/data.js';
+import { UNITS, MOBS, COMPONENTS, COMBOS, TRAITS, isComponent, monstersFor } from '/shared/data.js';
 import { SPRITES } from '/shared/sprites.js';
 import { Sim, mirror } from '/shared/sim.js';
-import { W, H, cell, BENCH, BENCH_TOP, ITEMS, hexPath } from './geo.js';
+import { W, H, cell, BENCH, BENCH_TOP, ITEMS, CHESTS, CHESTS_TOP, hexPath } from './geo.js';
 import { play } from './audio.js';
 
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
@@ -10,14 +10,35 @@ const TAU = Math.PI * 2;
 export const COL = { poison: '#9be53a', arcane: '#6fc3ff', fire: '#ff8b3a', ice: '#a8ecff', shadow: '#a066ff', mud: '#8d7a3c', web: '#eaf7dc',
   void: '#9a4dff', time: '#ffd36b', crystal: '#eaa8ff', bolt: '#bfe2ff', dart: '#9be53a', flask: '#9be53a', venom: '#9be53a' };
 const img = {}, white = {};
-const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = i.onerror = () => ok(i); i.src = src; });
+const spriteOf = (id) => SPRITES[id] || MOBS[id].art;
+const ready = (i) => i && (i.naturalWidth || i.raster);
+// 4 essais : une image ratée au démarrage laisserait une case vide dans la boutique
+const load = async (src) => {
+  let i;
+  for (let n = 0; n < 4; n++) {
+    if (n) await new Promise((ok) => setTimeout(ok, 500 * n));
+    i = new Image();
+    if (await new Promise((ok) => { i.onload = () => ok(true); i.onerror = () => ok(false); i.src = src; })) break;
+  }
+  return i;
+};
+/** Les SVG sont convertis une fois pour toutes : les redessiner à chaque image serait lent */
+function raster(i, w, h) {
+  if (!i.naturalWidth) return i;
+  const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(i, 0, 0, w, h); c.raster = true; return c;
+}
 export async function loadImages(progress) {
-  const jobs = [...Object.keys(SPRITES).map((id) => ['u:' + id, `/img/units/${id}.webp`]), ...Object.keys(COMPONENTS).map((id) => ['i:' + id, `/img/items/${id}.svg`])];
+  const jobs = [...Object.keys(SPRITES).map((id) => ['u:' + id, `/img/units/${id}.webp`]), ...Object.keys(COMPONENTS).map((id) => ['i:' + id, `/img/items/${id}.svg`]),
+    ...Object.keys(MOBS).map((id) => ['u:' + id, `/img/monstres/${id}.svg`]), ['coffre', '/img/coffre.svg'], ['map', '/img/map.jpg'],
+    // utilisées par la boutique et les fiches : chargées avant la partie pour ne jamais s'afficher vides
+    ...Object.keys(UNITS).map((id) => ['c:' + id, `/img/cards/${id}.webp`]), ...Object.keys(TRAITS).map((id) => ['t:' + id, `/img/trait-${id}.webp`])];
   let n = 0;
   await Promise.all(jobs.map(async ([k, src]) => { img[k] = await load(src); progress(++n / jobs.length); }));
-  for (const id in SPRITES) { // silhouette blanche pour l'éclat d'impact
-    const c = document.createElement('canvas'), S = SPRITES[id]; c.width = S.w; c.height = S.h;
-    const x = c.getContext('2d'); if (img['u:' + id].naturalWidth) x.drawImage(img['u:' + id], 0, 0);
+  for (const id in MOBS) img['u:' + id] = raster(img['u:' + id], 420, 420);
+  img.coffre = raster(img.coffre, 240, 200);
+  for (const id of [...Object.keys(SPRITES), ...Object.keys(MOBS)]) { // silhouette blanche pour l'éclat d'impact
+    const c = document.createElement('canvas'), S = spriteOf(id); c.width = S.w; c.height = S.h;
+    const x = c.getContext('2d'); if (ready(img['u:' + id])) x.drawImage(img['u:' + id], 0, 0);
     x.globalCompositeOperation = 'source-in'; x.fillStyle = '#fff'; x.fillRect(0, 0, S.w, S.h); white[id] = c;
   }
 }
@@ -30,17 +51,17 @@ export function resize(s) {
 // Images dont le personnage est tourné vers la gauche
 const FACING = { reine: -1, gardien: -1, empereur: -1, magus: -1 };
 const unitHeight = (id, star, s, def) => {
-  const d = def || UNITS[id], S = SPRITES[d.sprite || id];
-  return Math.min(d.size * 1.04, (100 * S.bh) / S.bw) * s * [1, 1.09, 1.2][star - 1]; // jamais plus large que sa case
+  const d = def || UNITS[id] || MOBS[id], S = spriteOf(d.sprite || id);
+  return Math.min(d.size * 1.04, ((d.wide || 100) * S.bh) / S.bw) * s * [1, 1.09, 1.2][star - 1]; // jamais plus large que sa case
 };
 
 /** Dessine une unité ; renvoie la hauteur du sommet du corps */
 function drawUnit(o) {
-  const def = o.def || UNITS[o.id], sid = def.sprite || o.id, S = SPRITES[sid], im = img['u:' + sid];
+  const def = o.def || UNITS[o.id] || MOBS[o.id], sid = def.sprite || o.id, S = spriteOf(sid), im = img['u:' + sid];
   const h = unitHeight(o.id, o.star, o.s, def), k = h / S.bh, al = o.alpha ?? 1;
   ctx.save();
   ctx.globalAlpha = al * 0.34; ctx.fillStyle = '#000';
-  ctx.beginPath(); ctx.ellipse(o.x, o.y + 3, Math.min(44, S.bw * k * 0.42), 11 * o.s, 0, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(o.x, o.y + 3, Math.min(def.wide ? 80 : 44, S.bw * k * 0.42), 11 * o.s, 0, 0, TAU); ctx.fill();
   if (o.star > 1 && !o.plain) {
     ctx.globalAlpha = al * 0.85; ctx.lineWidth = 2.5 * o.s; ctx.strokeStyle = o.star === 3 ? '#ffd84d' : '#dfe9f2';
     ctx.beginPath(); ctx.ellipse(o.x, o.y + 3, 33 * o.s, 12 * o.s, 0, 0, TAU); ctx.stroke();
@@ -51,7 +72,7 @@ function drawUnit(o) {
   if (o.rot) ctx.rotate(o.rot);
   ctx.scale(face * (1 - br) * (o.sx || 1), (1 + br) * (o.sy || 1));
   if (o.glow) { ctx.shadowColor = o.glow; ctx.shadowBlur = 22 * scale; }
-  if (im.naturalWidth) ctx.drawImage(im, -S.ax * k, -S.ay * k, S.w * k, S.h * k);
+  if (ready(im)) ctx.drawImage(im, -S.ax * k, -S.ay * k, S.w * k, S.h * k);
   ctx.shadowBlur = 0;
   if (o.flash > 0) { ctx.globalAlpha = al * o.flash; ctx.drawImage(white[sid], -S.ax * k, -S.ay * k, S.w * k, S.h * k); }
   ctx.restore();
@@ -209,8 +230,8 @@ export class Fight {
         this.addFx(0.5, (k) => { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
           const g = ctx.createLinearGradient(a.x, a.y, x1, y1); g.addColorStop(0, '#c9a0ff'); g.addColorStop(0.4, '#7de8ff'); g.addColorStop(0.75, '#ff9ae8'); g.addColorStop(1, 'transparent');
           for (const [w, al] of [[34, 0.25], [18, 0.5], [6, 1]]) { ctx.globalAlpha = al * (1 - k); ctx.strokeStyle = w === 6 ? '#fff' : g; ctx.lineWidth = w * (1 - k * 0.6); ctx.beginPath(); ctx.moveTo(a.x, a.y - 36); ctx.lineTo(w === 6 ? (a.x + x1) / 2 : x1, w === 6 ? (a.y + y1) / 2 - 36 : y1 - 36); ctx.stroke(); } ctx.restore(); }); break; }
-      case 'breath': { const a = this.mid(u), b = this.area(e.r2, e.c2, 0), an = Math.atan2(b.y - 30 - a.y, b.x - a.x); play('boom');
-        this.addFx(0.6, (k) => { for (let i = 0; i < 26; i++) { const q = (i / 26 + k * 0.9) % 1, d = q * 250 * Math.min(1, k * 2.4), sp = ((i * 0.618) % 1 - 0.5) * 1.1; glow(a.x + Math.cos(an + sp) * d, a.y + Math.sin(an + sp) * d * 0.8, 10 + 34 * q, '#8fe02c', (1 - k) * (1 - q * 0.6) * 0.6); } }); break; }
+      case 'breath': { const bc = COL[e.col] || '#8fe02c', a = this.mid(u), b = this.area(e.r2, e.c2, 0), an = Math.atan2(b.y - 30 - a.y, b.x - a.x); play('boom');
+        this.addFx(0.6, (k) => { for (let i = 0; i < 26; i++) { const q = (i / 26 + k * 0.9) % 1, d = q * 250 * Math.min(1, k * 2.4), sp = ((i * 0.618) % 1 - 0.5) * 1.1; glow(a.x + Math.cos(an + sp) * d, a.y + Math.sin(an + sp) * d * 0.8, 10 + 34 * q, bc, (1 - k) * (1 - q * 0.6) * 0.6); } }); break; }
       case 'hole': { const p = this.area(e.r, e.c, e.rad); play('boom');
         this.addFx(e.dur, (k, t) => { const a = Math.min(1, k * 6, (1 - k) * 4), R = 46 * a; ctx.save(); ctx.translate(p.x, p.y - 24); ctx.globalAlpha = a;
           for (let i = 0; i < 5; i++) { ctx.save(); ctx.rotate(t * 5 + (i * TAU) / 5); ctx.strokeStyle = i % 2 ? '#d07bff' : '#7a3cf0'; ctx.lineWidth = 6; ctx.beginPath(); for (let q = 0; q <= 14; q++) { const an = q * 0.17, d = R + (q / 14) * p.rx * 0.55; ctx.lineTo(Math.cos(an) * d, Math.sin(an) * d * 0.7); } ctx.stroke(); ctx.restore(); }
@@ -244,7 +265,7 @@ export class Fight {
       const stunned = u.stun > this.sim.t && !this.sim.over;
       const h = drawUnit({ id: u.id, def: u.def, star: u.star, x: p.x, y: p.y, s: p.s, ox, oy, sx, sy, rot, alpha, flash: v.flash * 0.65, face: this.flip ? -u.face : u.face, t: stunned ? 0 : this.now, seed: u.key,
         glow: c < 1 ? (u.def.traits.includes('magicien') ? '#c58cf5' : '#a8e04a') : u.ghost ? '#9a5cff' : null });
-      this.hits.push({ x: p.x, y: p.y - h / 2, w: 36 * p.s, h: h / 2 + 8, u });
+      this.hits.push({ x: p.x, y: p.y - h / 2, w: (u.def.wide ? 64 : 36) * p.s, h: h / 2 + 8, u });
       if (u.alive) bars.push(() => {
         const y = p.y - h - 14 * p.s, s = u.summon ? p.s * 0.62 : p.s;
         drawBar({ hp: v.hp, maxHp: u.maxHp, mana: v.mana, maxMana: u.maxMana, shield: this.sim.shieldOf(u) }, p.x, y, s, ally, true);
@@ -273,10 +294,24 @@ export class Fight {
 // ── Image complète ──
 const anim = new Map(); // position lissée des unités hors combat
 export const hits = []; // zones cliquables { x, y, w, h, uid | item }
+export const spots = []; // zones à simple description { x, y, w, h, chest | mob }
+const chestPop = new Map();
+function drawChests(list, n, who, t) {
+  for (let i = 0; i < 5; i++) {
+    const q = list[i], k = who + i, on = i < n;
+    spots.push({ x: q.x, y: q.y - 4, w: 26, h: 20, chest: i + 1, has: n });
+    if (!on) { chestPop.delete(k); continue; }
+    if (!chestPop.has(k)) chestPop.set(k, t);
+    const a = Math.min(1, (t - chestPop.get(k)) / 0.35), z = a < 1 ? 0.5 + 0.5 * a + Math.sin(a * Math.PI) * 0.3 : 1, w = 50 * z, h = w * 0.833;
+    glow(q.x, q.y - 12, 34, '#ffc94a', a < 1 ? 0.8 : 0.22 + 0.08 * Math.sin(t * 2.2 + i));
+    ctx.save(); ctx.globalAlpha = 0.35; ctx.fillStyle = '#000'; ctx.beginPath(); ctx.ellipse(q.x, q.y + 11, 24, 7, 0, 0, TAU); ctx.fill(); ctx.restore();
+    if (ready(img.coffre)) ctx.drawImage(img.coffre, q.x - w / 2, q.y + 15 - h, w, h);
+  }
+}
 export function drawScene(S, dt) {
   const t = performance.now() / 1000;
   ctx.setTransform(scale, 0, 0, scale, 0, 0); ctx.clearRect(0, 0, W, H);
-  hits.length = 0;
+  hits.length = 0; spots.length = 0;
   const p = S.viewed, drag = S.drag;
   if (!p) return;
   const mine = p.id === S.you, fight = S.fight;
@@ -288,6 +323,16 @@ export function drawScene(S, dt) {
     }
   }
 
+  if (S.phase !== 'end' && p.alive) drawChests(CHESTS, p.chests || 0, p.id + ':', t);
+  if (fight) {
+    const foe = S.players.find((x) => x.id === (fight.f.a === p.id ? fight.f.b : fight.f.a));
+    if (foe?.alive) drawChests(CHESTS_TOP, foe.chests || 0, 'foe' + foe.id + ':', t);
+  } else if (S.phase === 'plan' && S.type === 'pve') { // les monstres attendent déjà en face
+    monstersFor(S.stage, S.round).units.map((u) => ({ u, q: cell(mirror(u).r, mirror(u).c) })).sort((x, y) => x.q.y - y.q.y).forEach(({ u, q }, i) => {
+      const h = drawUnit({ id: u.id, star: 1, x: q.x, y: q.y, s: q.s, t, seed: i, face: -1 });
+      spots.push({ x: q.x, y: q.y - h / 2, w: (MOBS[u.id].wide ? 64 : 36) * q.s, h: h / 2 + 8, mob: u });
+    });
+  }
   if (fight) { fight.update(dt); fight.draw(dt); }
   const units = [];
   const add = (u, pos) => {
@@ -314,11 +359,15 @@ export function drawScene(S, dt) {
     if (!dragged) { drawStars(u.star, a.x, a.y - h - 9 * a.s, a.s); u.items.forEach((it, i) => drawItem(it, a.x + (i - (u.items.length - 1) / 2) * 23 * a.s, a.y + 8, 10.5 * a.s)); }
     hits.push({ x: a.x, y: a.y - h / 2, w: 38 * a.s, h: h / 2 + 10, uid: u.uid, unit: u });
   }
+  if (mine && S.me && S.players.length && p.alive) { // réserve d'objets
+    ctx.fillStyle = 'rgba(16,22,28,.72)'; ctx.beginPath(); ctx.roundRect(195, 213, 83, 194, 9); ctx.fill();
+    for (let i = 0; i < 10; i++) { ctx.strokeStyle = 'rgba(143,163,181,.28)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.roundRect(ITEMS[i].x - 16, ITEMS[i].y - 16, 32, 32, 6); ctx.stroke(); }
+  }
   if (mine && S.me) S.me.items.forEach((it, i) => {
     const q = ITEMS[i]; if (!q) return;
-    const r = 17;
-    if (!(drag?.active && drag.item === i)) drawItem(it, q.x, q.y - 4 + Math.sin(t * 2 + i) * 1.5, r);
-    hits.push({ x: q.x, y: q.y - 4, w: 22, h: 22, item: i, id: it });
+    const r = 16;
+    if (!(drag?.active && drag.item === i)) drawItem(it, q.x, q.y, r);
+    hits.push({ x: q.x, y: q.y, w: 18, h: 18, item: i, id: it });
   });
   if (drag?.active) {
     if (drag.uid) { const s = 1.05; drawUnit({ id: drag.unit.id, star: drag.unit.star, x: drag.x, y: drag.y + 40, s, t, seed: 1 }); } else drawItem(drag.id, drag.x, drag.y, 22);
