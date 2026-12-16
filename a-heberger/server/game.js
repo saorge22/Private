@@ -1,0 +1,410 @@
+// Une partie : salon d'attente, manches, boutique, carrousel, combats, éliminations.
+import {
+  UNITS, COMPONENTS, RULES, TRAITS, combine, isComponent, xpNeeded, sellValue, streakGold,
+  traitsOf, monstersFor, roundType, roundsIn,
+} from '../shared/data.js';
+import { Sim, DT } from '../shared/sim.js';
+import { botPlan } from './bot.js';
+
+const COMPS = Object.keys(COMPONENTS);
+const BOT_NAMES = ['Grizou', 'Mandragore', 'Vieux Crapaud', 'Dame Ciguë', 'Pip le Gobelin', 'Maître Orbe', 'Belladone', 'Sire Fiole', 'Luciole', 'Brume'];
+
+export class Game {
+  constructor(id, { now = Date.now, random = Math.random, onChange = () => {}, onFights = () => {}, speed = 1, playOut = false } = {}) {
+    Object.assign(this, { id, now, random, onChange, onFights, speed, playOut }); // playOut : jouer jusqu'au bout même sans humain (tests)
+    this.reset();
+  }
+  reset(keep = []) {
+    this.phase = 'lobby'; this.stage = 0; this.round = 0; this.deadline = 0; this.phaseStart = 0;
+    this.players = []; this.fights = []; this.fightsId = 0; this.draft = null; this.uid = 1; this.host = null; this.size = this.size || 8;
+    this.pool = {}; this.ranking = [];
+    for (const id in UNITS) this.pool[id] = RULES.pool[UNITS[id].cost];
+    for (const p of keep) this.join(p);
+  }
+
+  // ── Salon ──
+  player(id) { return this.players.find((p) => p.id === id); }
+  join({ id, name, avatar }) {
+    const old = this.player(id);
+    if (old) { old.connected = true; old.name = name; old.avatar = avatar; this.onChange(); return old; }
+    if (this.phase !== 'lobby' || this.players.length >= RULES.maxPlayers) { this.onChange(); return null; }
+    const p = this.newPlayer(id, name, avatar, false);
+    this.players.push(p);
+    this.host ??= id;
+    this.size = Math.max(this.size, this.players.length);
+    this.onChange();
+    return p;
+  }
+  leave(id) {
+    const p = this.player(id);
+    if (!p) return;
+    p.connected = false;
+    if (this.phase === 'lobby') this.players = this.players.filter((x) => x !== p);
+    if (this.host === id) this.host = this.players.find((x) => !x.bot && x.connected)?.id ?? null;
+    this.onChange();
+  }
+  newPlayer(id, name, avatar, bot) {
+    return { id, name, avatar, bot, connected: true, hp: RULES.startHp, gold: 3, level: 1, xp: 0, streak: 0,
+      board: [], bench: Array(RULES.benchSize).fill(null), shop: [], locked: false, items: [], alive: true, place: 0,
+      ready: false, lastOpp: [], note: null, pref: null, botAt: 0 };
+  }
+  start() {
+    if (this.phase !== 'lobby' || !this.players.length) return;
+    const names = BOT_NAMES.slice().sort(() => this.random() - 0.5);
+    const fam = Object.keys(TRAITS);
+    const total = Math.max(2, this.size, this.players.length);
+    for (let i = 0; this.players.length < total; i++) {
+      const b = this.newPlayer('bot' + i, names[i], null, true);
+      b.pref = fam[i % fam.length];
+      this.players.push(b);
+    }
+    this.stage = 1; this.round = 1;
+    this.beginRound(true);
+  }
+
+  // ── Déroulement ──
+  alive() { return this.players.filter((p) => p.alive); }
+  setPhase(ph, sec) {
+    this.phase = ph; this.phaseStart = this.now();
+    this.deadline = this.phaseStart + (sec * 1000) / this.speed;
+  }
+  tick() {
+    const t = this.now();
+    if (this.phase === 'draft') this.draftTick(t);
+    else if (this.phase === 'plan') {
+      let botsDone = true;
+      for (const p of this.alive()) if (p.bot && p.botAt) {
+        if (t >= p.botAt) { p.botAt = 0; botPlan(this, p); this.onChange(); } else botsDone = false;
+      }
+      const humans = this.alive().filter((p) => !p.bot && p.connected);
+      if (t >= this.deadline || (botsDone && humans.length && humans.every((p) => p.ready))) this.startCombat();
+    } else if (this.phase === 'combat' && t >= this.deadline) this.endCombat();
+    else if (this.phase === 'result' && t >= this.deadline) this.nextRound();
+  }
+  nextRound() {
+    if (++this.round > roundsIn(this.stage)) { this.stage++; this.round = 1; }
+    this.beginRound(false);
+  }
+  beginRound(first) {
+    this.fights = [];
+    const type = roundType(this.stage, this.round);
+    for (const p of this.alive()) {
+      p.ready = false; p.note = null;
+      if (!first) {
+        const base = this.stage === 1 ? 2 : this.stage === 2 && this.round < 3 ? 2 + this.round : 5;
+        const inc = { base, interest: Math.min(5, Math.floor(p.gold / 10)), streak: this.stage > 1 ? streakGold(p.streak) : 0 };
+        p.gold += inc.base + inc.interest + inc.streak;
+        p.income = inc;
+        if (this.stage > 1 || this.round > 2) this.addXp(p, RULES.xpPerRound);
+      }
+      this.merge(p);
+      if (!p.locked || !p.shop.some(Boolean)) this.roll(p);
+      p.locked = false;
+      if (p.bot) p.botAt = this.now() + (600 + this.random() * 3500) / this.speed;
+    }
+    if (type === 'draft') this.beginDraft();
+    else this.setPhase('plan', this.stage === 1 ? RULES.firstPlanTime : RULES.planTime);
+    this.onChange();
+  }
+
+  // ── Carrousel ──
+  beginDraft() {
+    const order = this.alive().sort((a, b) => (this.stage === 1 ? 0 : a.hp - b.hp) || this.random() - 0.5).map((p) => p.id);
+    const costs = [[], [1, 1, 2], [1, 2, 3], [2, 3, 3, 4], [3, 4, 4], [3, 4, 5], [4, 5]][Math.min(6, this.stage)];
+    const offers = [], shift = Math.floor(this.random() * 6);
+    for (let i = 0; i < order.length + 1; i++) {
+      const id = this.takeFromPool(this.pick(costs)) || this.takeFromPool(1) || this.takeFromPool(2);
+      if (id) offers.push({ id, item: COMPS[(i + shift) % COMPS.length], by: null });
+    }
+    this.draft = { offers, order, released: 0, nextAt: this.now() + 1500 / this.speed, botAt: {} };
+    this.setPhase('draft', 1.5 + Math.ceil(order.length / 2) * RULES.draftStep + RULES.draftLast);
+  }
+  draftTick(t) {
+    const d = this.draft;
+    if (t >= d.nextAt && d.released < d.order.length) {
+      d.released = Math.min(d.order.length, d.released + 2);
+      d.nextAt = t + (RULES.draftStep * 1000) / this.speed;
+      d.order.slice(0, d.released).forEach((id) => { d.botAt[id] ??= t + (500 + this.random() * 1800) / this.speed; });
+      this.onChange();
+    }
+    const open = () => d.offers.map((o, i) => i).filter((i) => !d.offers[i].by);
+    const pickFor = (id) => {
+      const p = this.player(id);
+      const good = open().sort((a, b) => this.offerScore(p, d.offers[b]) - this.offerScore(p, d.offers[a]));
+      if (good.length) this.draftPick(id, good[0], true);
+    };
+    for (const id of d.order.slice(0, d.released)) {
+      const p = this.player(id);
+      if (!d.offers.some((o) => o.by === id) && (p.bot || !p.connected) && t >= d.botAt[id]) pickFor(id);
+    }
+    const left = d.order.filter((id) => !d.offers.some((o) => o.by === id));
+    if (t >= this.deadline) left.forEach(pickFor);
+    if (t >= this.deadline || !left.length) {
+      d.offers.filter((o) => !o.by).forEach((o) => { this.pool[o.id]++; });
+      this.draft = null;
+      this.nextRound();
+    }
+  }
+  offerScore(p, o) { return UNITS[o.id].cost + (p.pref && UNITS[o.id].traits.includes(p.pref) ? 2 : 0); }
+  draftPick(id, i, force) {
+    const d = this.draft, p = this.player(id);
+    if (this.phase !== 'draft' || !p?.alive || !d.offers[i] || d.offers[i].by) return;
+    const pos = d.order.indexOf(id);
+    if (pos < 0 || (!force && pos >= d.released) || d.offers.some((o) => o.by === id)) return;
+    const o = d.offers[i];
+    o.by = id;
+    if (!this.giveUnit(p, o.id)) { p.gold += UNITS[o.id].cost; this.pool[o.id]++; }
+    this.giveItem(p, o.item);
+    this.onChange();
+  }
+
+  // ── Combat ──
+  startCombat() {
+    for (const p of this.alive()) { this.autoFill(p); p.ready = false; }
+    const al = this.alive(), type = roundType(this.stage, this.round);
+    const snap = (p) => p.board.map(({ uid, id, star, r, c, items }) => ({ uid, id, star, r, c, items: items.slice() }));
+    this.fights = [];
+    const add = (a, b, ghost, ub) => this.fights.push({ a: a.id, b: b?.id ?? null, ghost, seed: Math.floor(this.random() * 2 ** 31), ua: snap(a), ub });
+    if (type === 'pve') {
+      const m = monstersFor(this.stage, this.round);
+      const k = this.stage > 6 ? 1 + (this.stage - 6) * 0.4 : 1;
+      al.forEach((p) => add(p, null, false, m.units.map((u) => ({ ...u, hpMul: u.hpMul * k, adMul: u.adMul * k }))));
+    } else {
+      for (const [a, b, ghost] of this.pairs(al)) add(a, b, ghost, snap(b));
+    }
+    let longest = 3;
+    for (const f of this.fights) {
+      const s = new Sim({ seed: f.seed, a: f.ua, b: f.ub }).run();
+      f.res = { winner: s.winner, left: [s.survivors(0), s.survivors(1)], dur: s.t };
+      if (this.fights.length === 1 || [f.a, f.ghost ? null : f.b].some((id) => id && !this.player(id).bot)) longest = Math.max(longest, s.t);
+    }
+    this.fightsId++;
+    this.setPhase('combat', longest + 2);
+    this.onFights(); this.onChange();
+  }
+  pairs(al) {
+    // Plusieurs tirages : on garde celui qui évite le mieux les revanches
+    let best = null, bs = Infinity;
+    for (let n = 0; n < 30; n++) {
+      const l = al.slice();
+      for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(this.random() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; }
+      let s = 0; const out = [];
+      for (let i = 0; i + 1 < l.length; i += 2) { out.push([l[i], l[i + 1], false]); s += this.rematch(l[i], l[i + 1]) + this.rematch(l[i + 1], l[i]); }
+      if (l.length % 2 && l.length > 1) { const a = l[l.length - 1], b = l[Math.floor(this.random() * (l.length - 1))]; out.push([a, b, true]); s += this.rematch(a, b); }
+      if (s < bs) { bs = s; best = out; }
+    }
+    for (const [a, b, g] of best) { a.lastOpp.unshift(b.id); if (!g) b.lastOpp.unshift(a.id); }
+    return best;
+  }
+  rematch(a, b) { const i = a.lastOpp.indexOf(b.id); return i < 0 ? 0 : i === 0 ? 10 : i < 3 ? 3 : 1; }
+
+  endCombat() {
+    const before = new Map(this.players.map((p) => [p.id, p.hp]));
+    const pve = roundType(this.stage, this.round) === 'pve';
+    const m = pve ? monstersFor(this.stage, this.round) : null;
+    const base = RULES.stageDamage[Math.min(this.stage, RULES.stageDamage.length - 1)];
+    const settle = (p, won, foesLeft) => {
+      const dmg = won ? 0 : pve ? (this.stage === 1 ? 0 : foesLeft) : base + foesLeft;
+      p.hp = Math.max(0, p.hp - dmg);
+      p.note = { won, dmg };
+      if (pve) {
+        const n = won ? m.loot : Math.floor(m.loot / 2);
+        p.note.items = [];
+        for (let i = 0; i < n; i++) { const it = this.pick(COMPS); if (this.giveItem(p, it)) p.note.items.push(it); }
+        p.note.gold = won ? m.gold : 0;
+        p.gold += p.note.gold;
+      } else {
+        if (won) { p.gold += 1; p.note.gold = 1; }
+        p.streak = won ? Math.max(1, p.streak + 1) : Math.min(-1, p.streak - 1);
+      }
+    };
+    for (const f of this.fights) {
+      settle(this.player(f.a), f.res.winner === 0, f.res.left[1]);
+      if (f.b && !f.ghost) settle(this.player(f.b), f.res.winner === 1, f.res.left[0]);
+    }
+    const dead = this.alive().filter((p) => p.hp <= 0).sort((a, b) => before.get(a.id) - before.get(b.id));
+    // Le meilleur des derniers éliminés ensemble est déclaré vainqueur
+    let n = this.alive().length;
+    for (const p of dead) this.eliminate(p, n--);
+    const rest = this.alive();
+    if (rest.length <= 1 || (!this.playOut && !rest.some((p) => !p.bot))) {
+      rest.sort((a, b) => a.hp - b.hp).forEach((p) => { p.place = n--; });
+      this.setPhase('end', 1e9);
+    } else this.setPhase('result', RULES.resultTime);
+    this.onChange();
+  }
+  eliminate(p, place) {
+    p.alive = false; p.place = place;
+    for (const u of [...p.board, ...p.bench]) if (u) this.pool[u.id] += 3 ** (u.star - 1);
+    p.shop.forEach((id) => { if (id) this.pool[id]++; });
+    p.last = p.board; p.shop = []; p.bench.fill(null); p.board = [];
+  }
+
+  // ── Réserve et boutique ──
+  pick(l) { return l[Math.floor(this.random() * l.length)]; }
+  takeFromPool(cost) {
+    const ids = Object.keys(UNITS).filter((id) => UNITS[id].cost === cost);
+    let n = ids.reduce((s, id) => s + this.pool[id], 0);
+    if (n <= 0) return null;
+    n = Math.floor(this.random() * n);
+    for (const id of ids) { n -= this.pool[id]; if (n < 0) { this.pool[id]--; return id; } }
+    return null;
+  }
+  roll(p) {
+    p.shop.forEach((id) => { if (id) this.pool[id]++; });
+    p.shop = Array.from({ length: RULES.shopSize }, () => {
+      let x = this.random() * 100, cost = 1;
+      for (const [i, o] of RULES.odds[p.level].entries()) { if (x < o) { cost = i + 1; break; } x -= o; }
+      for (let c = cost; c > 0; c--) { const id = this.takeFromPool(c); if (id) return id; }
+      return null;
+    });
+  }
+  addXp(p, n) {
+    if (p.level >= RULES.maxLevel) return;
+    p.xp += n;
+    while (p.level < RULES.maxLevel && p.xp >= xpNeeded(p.level)) { p.xp -= xpNeeded(p.level); p.level++; }
+    if (p.level >= RULES.maxLevel) p.xp = 0;
+  }
+  giveUnit(p, id) {
+    const u = { uid: this.uid++, id, star: 1, items: [], r: null, c: null };
+    const i = p.bench.indexOf(null);
+    if (i >= 0) p.bench[i] = u;
+    else {
+      // Banc plein : autorisé seulement si l'achat complète un trio
+      if (this.mergeable(p).filter((x) => x.id === id && x.star === 1).length < 2) return false;
+      p.bench.push(u);
+    }
+    this.merge(p);
+    return true;
+  }
+  giveItem(p, it) { if (p.items.length >= RULES.itemMax) return false; p.items.push(it); return true; }
+  mergeable(p) { return [...(this.phase === 'combat' ? [] : p.board), ...p.bench.filter(Boolean)]; }
+  merge(p) {
+    for (let again = true; again;) {
+      again = false;
+      const groups = {};
+      for (const u of this.mergeable(p)) if (u.star < 3) (groups[u.id + u.star] ??= []).push(u);
+      for (const g of Object.values(groups)) if (g.length >= 3) {
+        const [keep, ...rest] = g.slice(0, 3);
+        for (const u of rest) { for (const it of u.items) this.addItemTo(p, keep, it); this.removeUnit(p, u); }
+        keep.star++; p.merged = { uid: keep.uid, n: (p.merged?.n || 0) + 1 };
+        again = true; break;
+      }
+    }
+    p.bench.length = RULES.benchSize;
+    for (let i = 0; i < RULES.benchSize; i++) p.bench[i] ??= null;
+  }
+  addItemTo(p, u, it) {
+    const k = isComponent(it) ? u.items.findIndex(isComponent) : -1;
+    if (k >= 0) u.items[k] = combine(u.items[k], it);
+    else if (u.items.length < 3) u.items.push(it);
+    else { p.items.push(it); return false; }
+    return true;
+  }
+  removeUnit(p, u) {
+    const i = p.bench.indexOf(u);
+    if (i >= 0) p.bench[i] = null; else p.board = p.board.filter((x) => x !== u);
+  }
+  find(p, uid) { return p.board.find((u) => u.uid === uid) || p.bench.find((u) => u?.uid === uid); }
+
+  // ── Actions des joueurs : renvoient un message d'erreur, ou rien si tout va bien ──
+  act(id, m) {
+    const p = this.player(id);
+    if (m.t === 'start') { if (id === this.host) this.start(); return; }
+    if (m.t === 'size') { if (id === this.host && this.phase === 'lobby') { this.size = Math.max(this.players.length, 2, Math.min(8, m.n | 0)); this.onChange(); } return; }
+    if (m.t === 'again') {
+      if (this.phase !== 'end' || !p) return;
+      this.reset(this.players.filter((x) => !x.bot && x.connected)); this.onChange(); return;
+    }
+    if (!p?.alive || ['lobby', 'end'].includes(this.phase)) return;
+    const err = this.playerAct(p, m);
+    this.onChange();
+    return err;
+  }
+  playerAct(p, m) {
+    const fighting = this.phase === 'combat';
+    const onBoard = (u) => p.board.includes(u);
+    switch (m.t) {
+      case 'pick': this.draftPick(p.id, m.i | 0); return;
+      case 'ready': if (this.phase === 'plan') p.ready = !p.ready; return;
+      case 'lock': p.locked = !p.locked; return;
+      case 'reroll':
+        if (p.gold < RULES.reroll) return "Pas assez d'or";
+        p.gold -= RULES.reroll; this.roll(p); return;
+      case 'xp':
+        if (p.level >= RULES.maxLevel) return 'Niveau maximum atteint';
+        if (p.gold < RULES.xpCost) return "Pas assez d'or";
+        p.gold -= RULES.xpCost; this.addXp(p, RULES.xpGain); return;
+      case 'buy': {
+        const id = p.shop[m.i | 0];
+        if (!id) return;
+        if (p.gold < UNITS[id].cost) return "Pas assez d'or";
+        if (!this.giveUnit(p, id)) return 'Banc plein';
+        p.gold -= UNITS[id].cost; p.shop[m.i | 0] = null; return;
+      }
+      case 'sell': {
+        const u = this.find(p, m.uid);
+        if (!u) return;
+        if (fighting && onBoard(u)) return 'Impossible pendant le combat';
+        p.gold += sellValue(u); this.pool[u.id] += 3 ** (u.star - 1);
+        p.items.push(...u.items);
+        this.removeUnit(p, u); return;
+      }
+      case 'move': {
+        const u = this.find(p, m.uid);
+        if (!u) return;
+        const toBench = Number.isInteger(m.bench) && m.bench >= 0 && m.bench < RULES.benchSize;
+        const toBoard = !toBench && Number.isInteger(m.r) && Number.isInteger(m.c) && m.r >= 3 && m.r <= 5 && m.c >= 0 && m.c < 7;
+        if (!toBench && !toBoard) return;
+        if (fighting && (onBoard(u) || toBoard)) return 'Impossible pendant le combat';
+        const other = toBench ? p.bench[m.bench] : p.board.find((x) => x.r === m.r && x.c === m.c);
+        if (other === u) return;
+        const from = onBoard(u) ? { r: u.r, c: u.c } : { bench: p.bench.indexOf(u) };
+        if (toBoard && from.bench !== undefined && !other && p.board.length >= p.level) return `Niveau ${p.level} : ${p.level} unité${p.level > 1 ? 's' : ''} max sur le terrain`;
+        this.removeUnit(p, u); if (other) this.removeUnit(p, other);
+        const put = (x, where) => {
+          if (where.bench !== undefined) { x.r = x.c = null; p.bench[where.bench] = x; } else { x.r = where.r; x.c = where.c; p.board.push(x); }
+        };
+        put(u, toBench ? { bench: m.bench } : { r: m.r, c: m.c });
+        if (other) put(other, from);
+        return;
+      }
+      case 'equip': {
+        const u = this.find(p, m.uid), it = p.items[m.i | 0];
+        if (!u || !it) return;
+        if (fighting && onBoard(u)) return 'Impossible pendant le combat';
+        if (u.items.length >= 3 && !(isComponent(it) && u.items.some(isComponent))) return '3 objets maximum par unité';
+        p.items.splice(m.i | 0, 1); this.addItemTo(p, u, it); return;
+      }
+    }
+  }
+  /** Place automatiquement les meilleures unités du banc s'il reste de la place */
+  autoFill(p) {
+    const free = p.bench.filter(Boolean).sort((a, b) => UNITS[b.id].cost * b.star - UNITS[a.id].cost * a.star);
+    while (p.board.length < p.level && free.length) {
+      const u = free.shift(), row = UNITS[u.id].range > 1 ? [5, 4, 3] : [3, 4, 5];
+      const spot = row.flatMap((r) => [3, 2, 4, 1, 5, 0, 6].map((c) => ({ r, c }))).find((s) => !p.board.some((x) => x.r === s.r && x.c === s.c));
+      this.removeUnit(p, u); Object.assign(u, spot); p.board.push(u);
+    }
+  }
+
+  // ── Ce que voit un joueur ──
+  view(id) {
+    const t = this.now(), me = this.player(id);
+    return {
+      t: 'state', room: this.id, you: id, phase: this.phase, stage: this.stage, round: this.round, host: this.host, size: this.size,
+      type: this.stage ? roundType(this.stage, this.round) : null, fightsId: this.fightsId,
+      left: this.phase === 'end' ? 0 : Math.max(0, this.deadline - t), total: this.deadline - this.phaseStart,
+      players: this.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, bot: p.bot, connected: p.connected, hp: p.hp, level: p.level,
+        streak: p.streak, alive: p.alive, place: p.place, ready: p.ready, note: ['result', 'end'].includes(this.phase) ? p.note : null,
+        board: p.board, bench: p.bench, last: this.phase === 'end' ? p.last : undefined, traits: traitsOf(p.board) })),
+      draft: this.draft && { offers: this.draft.offers, order: this.draft.order, released: this.draft.released, next: Math.max(0, this.draft.nextAt - t) },
+      me: me && { gold: me.gold, xp: me.xp, xpNext: xpNeeded(me.level), shop: me.shop, locked: me.locked, items: me.items, income: me.income, merged: me.merged },
+    };
+  }
+  fightsView() {
+    return { t: 'fights', id: this.fightsId, elapsed: (this.now() - this.phaseStart) * this.speed,
+      fights: this.fights.map(({ a, b, ghost, seed, ua, ub }) => ({ a, b, ghost, seed, ua, ub })) };
+  }
+}
+export { DT };

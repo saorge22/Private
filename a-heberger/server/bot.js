@@ -1,0 +1,55 @@
+// Intelligence des bots : ils passent par les mêmes actions que les joueurs.
+import { UNITS, RULES, COMPONENTS } from '../shared/data.js';
+
+const GOAL = [0, 2, 5, 6, 8, 9, 9]; // niveau visé par étape
+const OFFENSIVE = ['epee', 'arc', 'baguette', 'larme'];
+
+export function botPlan(g, p) {
+  const act = (m) => g.playerAct(p, m);
+  const all = () => [...p.board, ...p.bench.filter(Boolean)];
+  const value = (u) => UNITS[u.id].cost * [1, 2.2, 5][u.star - 1] + (UNITS[u.id].traits.includes(p.pref) ? 3 : 0) + u.items.length;
+  const copies = (id) => all().filter((u) => u.id === id).reduce((s, u) => s + 3 ** (u.star - 1), 0);
+  const goal = GOAL[Math.min(6, g.stage)];
+  const urgent = p.hp < 45;
+  const reserve = urgent ? 0 : g.stage < 3 ? 10 : g.stage < 4 ? 20 : 30;
+
+  const shopping = () => {
+    p.shop.forEach((id, i) => {
+      if (!id) return;
+      const n = copies(id), fam = UNITS[id].traits.includes(p.pref);
+      if (n >= 9 || !(fam || n > 0 || all().length < p.level)) return;
+      if (!p.bench.includes(null)) {
+        const worst = p.bench.filter(Boolean).sort((a, b) => value(a) - value(b))[0];
+        if (worst && worst.id !== id && UNITS[id].cost >= UNITS[worst.id].cost) act({ t: 'sell', uid: worst.uid });
+      }
+      act({ t: 'buy', i });
+    });
+  };
+  shopping();
+  while (p.level < goal && p.gold >= RULES.xpCost + (urgent ? 4 : reserve / 2)) act({ t: 'xp' });
+  while (p.level < RULES.maxLevel && p.gold > 60) act({ t: 'xp' });
+  for (let i = 0; i < 12 && p.gold >= reserve + (g.stage === 1 ? 99 : 6); i++) { act({ t: 'reroll' }); shopping(); }
+
+  // Terrain : les meilleures unités, une seule de chaque
+  const best = [];
+  for (const u of all().sort((a, b) => value(b) - value(a))) if (best.length < p.level && !best.some((x) => x.id === u.id)) best.push(u);
+  for (const u of p.board.slice()) if (!best.includes(u)) {
+    const i = p.bench.indexOf(null);
+    act(i >= 0 ? { t: 'move', uid: u.uid, bench: i } : { t: 'sell', uid: u.uid });
+  }
+  const cols = [3, 2, 4, 1, 5, 0, 6], taken = new Set();
+  for (const u of best) {
+    const rows = UNITS[u.id].range === 1 ? [3, 4, 5] : UNITS[u.id].range < 4 ? [4, 5, 3] : [5, 4, 3];
+    const order = rows.flatMap((r) => (g.random() < 0.5 ? cols : cols.map((c) => 6 - c)).map((c) => [r, c]));
+    const [r, c] = order.find(([y, x]) => !taken.has(y * 7 + x));
+    taken.add(r * 7 + c);
+    act({ t: 'move', uid: u.uid, r, c });
+  }
+  // Objets
+  for (let i = p.items.length - 1; i >= 0; i--) {
+    const it = p.items[i], off = it in COMPONENTS ? OFFENSIVE.includes(it) : !it.includes('armure');
+    const t = best.filter((u) => u.items.length < 3 && (UNITS[u.id].role === 'Tank' || UNITS[u.id].range === 1) !== off).sort((a, b) => value(b) - value(a))[0]
+      || best.find((u) => u.items.length < 3);
+    if (t) act({ t: 'equip', i, uid: t.uid });
+  }
+}

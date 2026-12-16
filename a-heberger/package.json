@@ -1,0 +1,25 @@
+{
+  "name": "jeu-tft-discord",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Auto-battler multijoueur jouable dans Discord (Activité)",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "build": "node tools/build.js",
+    "test": "node test/test.js",
+    "balance": "node test/balance.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.3"
+  },
+  "devDependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0",
+    "@fontsource/alegreya-sans": "^5.3.1",
+    "@fontsource/alegreya-sans-sc": "^5.3.1",
+    "esbuild": "^0.28.2"
+  }
+}
