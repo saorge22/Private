@@ -97,7 +97,7 @@ function moveUnit(uid, to) {
   send({ t: 'move', uid, ...to }); play('drop');
   // Déplacement affiché tout de suite ; le serveur confirme ensuite
   const p = self(), u = findMine(uid), onB = p.board.includes(u), o = to.bench !== undefined ? p.bench[to.bench] : p.board.find((x) => x.r === to.r && x.c === to.c);
-  if (!u || u === o || (!onB && to.bench === undefined && !o && p.board.length >= p.level) || (S.phase === 'combat' && (onB || to.bench === undefined))) return;
+  if (!u || u === o || (!onB && to.bench === undefined && !o && p.board.length >= p.cap) || (S.phase === 'combat' && (onB || to.bench === undefined))) return;
   const from = onB ? { r: u.r, c: u.c } : { bench: p.bench.indexOf(u) };
   for (const x of [u, o]) if (x) { const i = p.bench.indexOf(x); if (i >= 0) p.bench[i] = null; else p.board = p.board.filter((y) => y !== x); }
   const put = (x, w) => { if (w.bench !== undefined) p.bench[w.bench] = x; else { x.r = w.r; x.c = w.c; p.board.push(x); } };

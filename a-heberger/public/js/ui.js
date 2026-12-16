@@ -1,5 +1,5 @@
 // Interface autour du plateau : boutique, joueurs, familles, fiches, carrousel, écrans.
-import { UNITS, MOBS, TRAITS, RULES, COMPONENTS, COMBOS, GAME_NAME, STAR_HP, STAR_AD, isComponent, itemInfo, itemStats, traitsOf, sellValue, roundType, roundsIn, monstersFor, interestOf } from '/shared/data.js';
+import { UNITS, MOBS, TRAITS, RULES, COMPONENTS, COMBOS, GAME_NAME, STAR_HP, STAR_AD, isComponent, itemInfo, itemStats, traitsOf, sellValue, roundType, roundsIn, monstersFor, interestOf, unitTraits, traitBonus, unitImg, cardImg, traitImg } from '/shared/data.js';
 import { S, send, view, self } from './main.js';
 import { play, isMuted, toggleMute } from './audio.js';
 
@@ -21,7 +21,7 @@ function el(tag, props, ...kids) {
 }
 const pic = (src, cls) => el('img' + (cls ? '.' + cls : ''), { src, alt: '', draggable: 'false' });
 const coin = () => el('i.coin');
-const itemEl = (id, cls = '') => el('span.item' + (isComponent(id) ? '' : '.full') + cls, { 'data-item': id }, (isComponent(id) ? [id] : COMBOS[id].from).map((c) => pic(`/img/items/${c}.svg`)));
+const itemEl = (id, cls = '') => { const em = COMBOS[id]?.trait; return el('span.item' + (isComponent(id) ? '' : '.full') + (em ? '.emb' : '') + cls, { 'data-item': id }, em ? pic(traitImg(em)) : (isComponent(id) ? [id] : COMBOS[id].from).map((c) => pic(`/img/items/${c}.svg`))); };
 const stars = (n) => el('span.stars.s' + n, {}, '★'.repeat(n));
 const face = (p, cls = '') => { const s = el('span.face' + cls, {}, p.bot ? pic('/img/trait-' + (p.id.slice(3) % 2 ? 'magicien' : 'poison') + '.webp') : (p.name[0] || '?').toUpperCase());
   if (p.avatar) { const i = pic(p.avatar); i.onload = () => s.replaceChildren(i); } return s; };
@@ -65,25 +65,26 @@ function unitCard(id, { star = 0, items = [], live, unit, mob, tip } = {}) {
   const u = live?.def || UNITS[id] || MOBS[id], s = (star || 1) - 1;
   const st = { hp: 0, ad: 0, as: 0, ap: 0, armor: 0, mr: 0, mana: 0, range: 0 };
   items.forEach((i) => { const x = itemStats(i); for (const k in x) st[k] += x[k]; });
-  const mage = star && unit && !live && S.viewed && u.traits.includes('magicien') ? TRAITS.magicien.ap[traitsOf(S.viewed.board).magicien.lvl] : 0;
-  const ap = live ? Math.round(live.ap) : 100 + st.ap + mage;
+  const own = live ? live.traits : unitTraits({ id, items }), mob0 = !UNITS[id];
+  if (star && unit && !live && !mob0 && S.viewed) { const b = traitBonus(own, traitsOf(S.viewed.board)); for (const k in b) st[k] += b[k]; }
+  const ap = live ? Math.round(live.ap) : 100 + st.ap;
   const hp = Math.round(u.hp * STAR_HP[s] * (mob?.hpMul || 1) + st.hp), ad = Math.round((live ? live.baseAd : u.ad * STAR_AD[s] * (mob?.adMul || 1)) * (1 + (live ? live.adPct : st.ad) / 100));
   const row = (n, v) => el('span', {}, el('em', {}, n), el('b', {}, v));
   const mine = !tip && unit && S.viewed?.id === S.you && self()?.alive && !live && !(S.phase === 'combat' && self().board.some((x) => x.uid === unit.uid));
   const monster = !UNITS[id];
   return el('div.card.c' + u.cost + (tip ? '.small' : ''), {},
-    el('div.art' + (monster ? '.mob' : ''), { style: `background-image:url(${MOBS[id] ? `/img/monstres/${id}.svg` : `/img/cards/${monster ? 'reine' : id}.webp`})` }, monster ? null : el('span.cost', {}, coin(), u.cost), star && !monster ? stars(star) : null),
+    el('div.art' + (monster ? '.mob' : ''), { style: `background-image:url(${MOBS[id] ? `/img/monstres/${id}.svg` : cardImg(monster ? 'reine' : id)})` }, monster ? null : el('span.cost', {}, coin(), u.cost), star && !monster ? stars(star) : null),
     el('h3', {}, u.name),
-    el('p.tags', {}, u.traits.map((t) => el('span', { style: `color:${TRAITS[t].color}` }, pic(`/img/trait-${t}.webp`), TRAITS[t].name)), el('span.role', {}, u.role)),
-    el('div.stats', {}, row('PV', live ? `${Math.max(0, Math.ceil(live.hp))}/${live.maxHp}` : hp), row('Attaque', ad), row('Vitesse', (u.as * (1 + st.as / 100)).toFixed(2).replace('.', ',')), row('Puissance', ap), row('Armure', u.armor + st.armor), row('Rés. mag.', u.mr + st.mr), row('Portée', u.range + st.range), u.mana[1] ? row('Mana', live ? `${Math.floor(live.mana)}/${live.maxMana}` : `${u.mana[0] + st.mana}/${u.mana[1]}`) : null),
+    el('p.tags', {}, (live ? own : mob0 ? [] : own).map((t) => el('span', { style: `color:${TRAITS[t].color}` }, pic(traitImg(t)), TRAITS[t].name)), el('span.role', {}, u.role)),
+    el('div.stats', {}, row('PV', live ? `${Math.max(0, Math.ceil(live.hp))}/${live.maxHp}` : hp), row('Attaque', ad), row('Vitesse', (live && S.fight ? S.fight.sim.as(live) : u.as * (1 + st.as / 100)).toFixed(2).replace('.', ',')), row('Puissance', ap), row('Armure', live ? live.armor : u.armor + st.armor), row('Rés. mag.', live ? live.mr : u.mr + st.mr), row('Portée', live ? live.range : u.range + st.range), u.mana[1] ? row('Mana', live ? `${Math.floor(live.mana)}/${live.maxMana}` : `${u.mana[0] + st.mana}/${u.mana[1]}`) : null),
     u.ability && u.mana[1] ? el('div.ability', {}, el('h4', {}, 'Sort : ' + u.ability.name), el('p', {}, abilityText(id, star, ap))) : null,
     items.map((i) => el('div.irow', {}, itemEl(i), el('p', {}, el('b', {}, itemInfo(i).name), ' ', itemInfo(i).txt || statText(i)))),
     mine ? el('button.sell', { onclick: () => { send({ t: 'sell', uid: unit.uid }); play('sell'); S.info = null; S.selected = null; render(); } }, 'Vendre ', coin(), sellValue(unit)) : null);
 }
 function itemTip(id, stock) {
   const c = itemInfo(id);
-  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.xl'), el('h3', {}, c.name)), el('p.st', {}, statText(id)), c.txt ? el('p', {}, c.txt) : null,
-    isComponent(id) ? el('p.hint', {}, 'Composant : mets-en 2 sur la même unité pour créer un objet puissant.' + (stock ? ' Clique dessus pour voir les recettes.' : ''))
+  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.xl'), el('h3', {}, c.name)), statText(id) ? el('p.st', {}, statText(id)) : null, c.txt ? el('p', {}, c.txt) : null, c.trait ? [el('p', {}, TRAITS[c.trait].txt), el('p.hint', {}, `Impossible sur une unité déjà ${TRAITS[c.trait].name}.`)] : null,
+    isComponent(id) ? el('p.hint', {}, (c.rare ? '' : 'Composant : mets-en 2 sur la même unité pour créer un objet puissant.') + (stock ? ' Clique dessus pour voir les recettes.' : ''))
       : stock ? el('p.hint', {}, 'Glisse-le sur une unité.') : null);
 }
 let tipKey = null, tipAt = null;
@@ -92,7 +93,7 @@ export function tip(t) {
   const i = S.info;
   if (t && i && !S.drag?.active && ((t.mine && i.unit?.uid === t.mine.uid) || (t.live && i.live === t.live) || (t.item && i.item === t.item) || (t.unit && i.id === t.unit))) t = null; // déjà ouvert à droite
   const u = t?.mine, l = t?.live;
-  zone('tip', t ? [t.key, t.has, t.item, u && [u.star, u.items, S.viewed && traitsOf(S.viewed.board).magicien.lvl], l && [Math.ceil(l.hp), Math.floor(l.mana), Math.round(l.ap), Math.round(l.adPct), l.items]] : null, () =>
+  zone('tip', t ? [t.key, t.has, t.item, u && [u.star, u.items, S.viewed && traitsOf(S.viewed.board)], l && [Math.ceil(l.hp), Math.floor(l.mana), Math.round(l.ap), Math.round(l.adPct), l.items]] : null, () =>
     t.chest ? el('div.card.itemcard', {}, el('h3', {}, `Coffre de ${t.chest * 10} or`), el('p', {}, t.chest <= t.has ? '+1 or au début de chaque manche tant que ce coffre reste là.' : `Apparaît avec ${t.chest * 10} or en réserve et rapporte +1 or par manche.`), el('p.st', {}, `Intérêts actuels : +${t.has} or par manche (5 au maximum)`))
       : t.item ? itemTip(t.item, t.stock)
         : u ? unitCard(u.id, { star: u.star, items: u.items, unit: u, tip: true })
@@ -108,7 +109,7 @@ export function tip(t) {
 }
 function itemCard(id) {
   const c = itemInfo(id);
-  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.xl'), el('h3', {}, c.name)), el('p.st', {}, statText(id)), c.txt ? el('p', {}, c.txt) : null,
+  return el('div.card.itemcard', {}, el('div.irow.head', {}, itemEl(id, '.xl'), el('h3', {}, c.name)), statText(id) ? el('p.st', {}, statText(id)) : null, c.txt ? el('p', {}, c.txt) : null,
     isComponent(id) ? [el('h4', {}, 'Se combine avec'), Object.entries(COMBOS).filter(([, x]) => x.from.includes(id)).map(([k, x]) => { const o = x.from[0] === id ? x.from[1] : x.from[0]; return el('div.irow', {}, itemEl(o), el('i.arrow', {}, '→'), itemEl(k), el('p', {}, el('b', {}, x.name), ' ', x.txt)); })]
       : el('p.hint', {}, 'Glisse-le sur une unité.'));
 }
@@ -129,7 +130,7 @@ export function render() {
   let cur = i?.unit && !i.live ? S.viewed && ([...S.viewed.board, ...S.viewed.bench].find((u) => u?.uid === i.unit.uid)) : i?.unit;
   if (i?.unit && !cur) S.info = null;
   if (S.drag?.active) cur = null;
-  zone('info', S.info && !S.drag?.active ? [i.id, i.item, cur && [cur.id, cur.star, cur.items, cur.uid, i.live && Math.floor(performance.now() / 400)], S.phase, S.you === S.viewed?.id, S.viewed && traitsOf(S.viewed.board).magicien.lvl] : null, () => [
+  zone('info', S.info && !S.drag?.active ? [i.id, i.item, cur && [cur.id, cur.star, cur.items, cur.uid, i.live && Math.floor(performance.now() / 400)], S.phase, S.you === S.viewed?.id, S.viewed && traitsOf(S.viewed.board)] : null, () => [
     el('button.x', { onclick: () => { S.info = null; S.selected = null; render(); }, 'aria-label': 'Fermer' }, '×'),
     i.item ? itemCard(i.item) : i.id ? unitCard(i.id) : unitCard(cur.id, { star: cur.star, items: cur.items, live: i.live, unit: cur })]);
 }
@@ -156,18 +157,25 @@ function playersList() {
     el('div.tools', {}, el('button', { onclick: () => openBook() }, 'Grimoire'), el('button', { onclick: (e) => { e.currentTarget.textContent = toggleMute() ? 'Son coupé' : 'Son activé'; } }, isMuted() ? 'Son coupé' : 'Son activé'))]);
 }
 
+function familyTip(id, lvl, board) {
+  const T = TRAITS[id];
+  return [el('h4', { style: `color:${T.color}` }, T.name), el('p', {}, T.txt), T.steps.map((s, i) => el('p' + (i + 1 === lvl ? '.on' : '.off'), {}, el('b', {}, `(${s}) `), T.stepTxt[i])),
+    el('div.mini', {}, Object.values(UNITS).filter((u) => u.traits.includes(id)).sort((x, y) => x.cost - y.cost).map((u) => el('span.c' + u.cost + (board && !board.some((x) => x.id === u.id) ? '.no' : ''), { 'data-unit': board ? null : u.id, style: `background-image:url(${cardImg(u.id)})` })))];
+}
+const MAX_FAMILIES = 12;
 function traitsPanel() {
   const p = S.viewed;
   const tr = p ? traitsOf(p.board) : {};
-  zone('traits', p ? [p.id, p.name, tr, p.board.length, p.level, p.id === S.you] : null, () => [
-    p.id !== S.you ? el('div.watch', {}, 'Tu regardes ', el('b', {}, p.name), S.players.some((x) => x.id === S.you) ? el('button', { onclick: () => view(S.you) }, 'Revenir') : null) : null,
-    el('div.count' + (p.board.length < p.level ? '.low' : ''), {}, 'Terrain ', el('b', {}, `${p.board.length}/${p.level}`)),
-    Object.entries(tr).filter(([, t]) => t.n).sort((a, b) => b[1].lvl - a[1].lvl || b[1].n - a[1].n).map(([id, t]) => {
-      const T = TRAITS[id];
-      return el('div.trait.l' + t.lvl, { tabindex: 0 }, el('span.ic', {}, pic(`/img/trait-${id}.webp`)), el('span', {}, el('b', {}, T.name), el('span.steps', {}, T.steps.map((s, i) => el('i' + (i + 1 === t.lvl ? '.on' : ''), {}, s)))), el('strong', {}, t.n),
-        el('div.tip', {}, el('h4', {}, T.name), el('p', {}, T.txt), T.steps.map((s, i) => el('p' + (i + 1 === t.lvl ? '.on' : '.off'), {}, el('b', {}, `(${s}) `), T.stepTxt[i])),
-          el('div.mini', {}, Object.values(UNITS).filter((u) => u.traits.includes(id)).map((u) => el('span.c' + u.cost + (p.board.some((x) => x.id === u.id) ? '' : '.no'), { 'data-unit': u.id, style: `background-image:url(/img/cards/${u.id}.webp)` })))));
-    })]);
+  zone('traits', p ? [p.id, p.name, tr, p.board.map((u) => u.id), p.cap, p.id === S.you] : null, () => {
+    const list = Object.entries(tr).filter(([, t]) => t.n).sort((a, b) => b[1].lvl - a[1].lvl || b[1].n - a[1].n);
+    return [
+      p.id !== S.you ? el('div.watch', {}, 'Tu regardes ', el('b', {}, p.name), S.players.some((x) => x.id === S.you) ? el('button', { onclick: () => view(S.you) }, 'Revenir') : null) : null,
+      el('div.count' + (p.board.length < p.cap ? '.low' : ''), {}, 'Terrain ', el('b', {}, `${p.board.length}/${p.cap}`)),
+      list.slice(0, MAX_FAMILIES).map(([id, t]) => { const T = TRAITS[id], rank = !t.lvl ? 0 : t.lvl === T.steps.length ? 4 : Math.min(3, t.lvl); // 4 : dernier palier atteint
+        return el('div.trait.l' + rank, { tabindex: 0 }, el('span.ic', {}, pic(traitImg(id))), el('span', {}, el('b', {}, T.name), el('span.steps', {}, T.steps.map((s, i) => el('i' + (i + 1 === t.lvl ? '.on' : ''), {}, s)))), el('strong', {}, t.n),
+          el('div.tip', {}, familyTip(id, t.lvl, p.board))); }),
+      list.length > MAX_FAMILIES ? el('div.more', {}, `+ ${list.length - MAX_FAMILIES} autres familles`) : null];
+  });
 }
 
 function shopPanel(me) {
@@ -190,10 +198,10 @@ function shopPanel(me) {
         if (!id) return el('div.sc.empty');
         const u = UNITS[id], n = owned[id] || 0;
         return el('div.sc.c' + u.cost + (m.gold < u.cost ? '.poor' : '') + (n >= 2 ? '.up' : n ? '.own' : ''), { 'data-unit': id },
-          el('button.buy', { onclick: () => act.buy(i), 'aria-label': `Acheter ${u.name}, ${u.cost} or`, style: `background-image:url(/img/cards/${id}.webp)` },
-            el('span.tr', {}, u.traits.map((t) => el('span', {}, pic(`/img/trait-${t}.webp`), TRAITS[t].name))),
+          el('button.buy', { onclick: () => act.buy(i), 'aria-label': `Acheter ${u.name}, ${u.cost} or`, style: `background-image:url(${cardImg(id, 'shop')})` },
+            el('span.tr', {}, u.traits.map((t) => el('span', {}, pic(traitImg(t)), TRAITS[t].name))),
             n >= 2 ? el('span.mk', {}, '★★ !') : n ? el('span.mk', {}, '★'.repeat(n)) : null,
-            el('span.foot', {}, el('b', {}, u.name), el('span', {}, coin(), u.cost))),
+            el('span.foot', {}, el('b' + (u.name.length > 18 ? '.long' : ''), {}, u.name), el('span', {}, coin(), u.cost))),
           el('button.i', { onclick: () => { S.info = S.info?.id === id ? null : { id }; play('click'); render(); }, 'aria-label': 'Détails de ' + u.name }, 'i'));
       })),
     selling !== null ? el('div.sellzone', {}, 'Vendre pour ', coin(), el('b', {}, selling)) : null]);
@@ -211,7 +219,7 @@ function draftPanel(me) {
     d.offers.map((o, i) => {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2, u = UNITS[o.id], by = S.players.find((p) => p.id === o.by);
       return el('button.of.c' + u.cost + (o.by ? '.taken' : can ? '.can' : ''), { 'data-unit': o.id, style: `left:${672 + Math.cos(a) * 345}px;top:${352 + Math.sin(a) * 205}px`, onclick: () => { if (can && !o.by) { play('buy'); send({ t: 'pick', i }); } else { S.info = { id: o.id }; render(); } } },
-        el('span.pic', { style: `background-image:url(/img/cards/${o.id}.webp)` }), el('b', {}, u.name), itemEl(o.item), by ? el('span.by', {}, face(by)) : null);
+        el('span.pic', { style: `background-image:url(${cardImg(o.id)})` }), el('b', {}, u.name), itemEl(o.item), by ? el('span.by', {}, face(by)) : null);
     })];
   });
 }
@@ -250,8 +258,8 @@ export function tick() {
   if (!F) { zone('meter', null); return; }
   const l = F.sim.units.filter((u) => F.side(u) === 0 && u.dmg > 0), by = {};
   l.forEach((u) => { const k = u.summon ? (u.ghost ? 'illusionniste' : 'reine') : u.id + u.key; (by[k] ??= { id: u.summon ? (u.ghost ? 'illusionniste' : 'reine') : u.id, n: 0 }).n += u.dmg; });
-  const top = Object.values(by).sort((a, c) => c.n - a.n).slice(0, 6), mx = top[0]?.n || 1;
-  zone('meter', top.length ? top.map((x) => [x.id, Math.round(x.n / 10)]) : null, () => [el('h4', {}, 'Dégâts'), top.map((x) => el('div', {}, el('span', { 'data-unit': x.id, style: `background-image:url(/img/cards/${x.id}.webp)` }), el('i', { style: `width:${(90 * x.n) / mx}px` }), el('b', {}, Math.round(x.n))))]);
+  const top = Object.values(by).sort((a, c) => c.n - a.n).slice(0, 4), mx = top[0]?.n || 1;
+  zone('meter', top.length ? top.map((x) => [x.id, Math.round(x.n / 10)]) : null, () => [el('h4', {}, 'Dégâts'), top.map((x) => el('div', {}, el('span', { 'data-unit': x.id, style: `background-image:url(${cardImg(x.id)})` }), el('i', { style: `width:${(90 * x.n) / mx}px` }), el('b', {}, Math.round(x.n))))]);
 }
 
 export function toast(msg, cls = '') {
@@ -287,7 +295,7 @@ function endScreen() {
   const l = S.players.slice().sort((a, b) => a.place - b.place), me = self();
   zone('screen', ['end', l.map((p) => [p.id, p.place])], () => [
     el('h1', {}, me ? (me.place === 1 ? 'Victoire !' : `${me.place}e sur ${l.length}`) : 'Partie terminée'),
-    el('div.rank', {}, l.map((p) => el('div' + (p.id === S.you ? '.me' : ''), {}, el('strong', {}, p.place), face(p), el('b', {}, p.name), el('span.team', {}, (p.last || p.board).map((u) => el('i.c' + UNITS[u.id].cost, { 'data-unit': u.id, 'data-star': u.star, style: `background-image:url(/img/cards/${u.id}.webp)` })))))),
+    el('div.rank', {}, l.map((p) => el('div' + (p.id === S.you ? '.me' : ''), {}, el('strong', {}, p.place), face(p), el('b', {}, p.name), el('span.team', {}, (p.last || p.board).map((u) => el('i.c' + UNITS[u.id].cost, { 'data-unit': u.id, 'data-star': u.star, style: `background-image:url(${cardImg(u.id)})` })))))),
     me ? el('button.big', { onclick: () => send({ t: 'again' }) }, 'Rejouer') : null]);
 }
 
@@ -300,10 +308,15 @@ function openBook() {
   const show = (k) => {
     [...tabs.children].forEach((b) => b.classList.toggle('on', b.dataset.k === k));
     body.scrollTop = 0;
-    if (k === 'objets') body.replaceChildren(el('div.grid', {}, Object.keys(COMPONENTS).map((i) => el('div.irow', {}, itemEl(i), el('p', {}, el('b', {}, COMPONENTS[i].name), ' ', statText(i))))), el('h4', {}, 'Combinaisons'), el('div.grid', {}, Object.entries(COMBOS).map(([i, c]) => el('div.irow', {}, itemEl(i), el('p', {}, el('b', {}, c.name), ' ', c.txt)))));
-    else body.replaceChildren(el('p', {}, TRAITS[k].txt), ...TRAITS[k].steps.map((s, i) => el('p.step', {}, el('b', {}, `(${s}) `), TRAITS[k].stepTxt[i])), el('div.cards', {}, Object.values(UNITS).filter((u) => u.traits.includes(k)).sort((a, b) => a.cost - b.cost).map((u) => unitCard(u.id))));
+    const recipe = ([i, c]) => el('div.irow', {}, itemEl(i), el('p', {}, el('b', {}, c.name), ' ', c.txt, el('em', {}, ` (${c.from.map((x) => COMPONENTS[x].name).join(' + ')})`)));
+    const combos = Object.entries(COMBOS), special = (c) => c.trait || c.crown;
+    if (k === 'objets') body.replaceChildren(el('div.grid', {}, Object.keys(COMPONENTS).map((i) => el('div.irow', {}, itemEl(i), el('p', {}, el('b', {}, COMPONENTS[i].name), ' ', statText(i) || COMPONENTS[i].txt)))),
+      el('h4', {}, 'Emblèmes et couronnes (spatule et poêle)'), el('div.grid', {}, combos.filter(([, c]) => special(c)).map(recipe)),
+      el('h4', {}, 'Combinaisons'), el('div.grid', {}, combos.filter(([, c]) => !special(c)).map(recipe)));
+    else if (k === 'familles') body.replaceChildren(el('div.fams', {}, Object.keys(TRAITS).map((t) => el('div.fam', {}, pic(traitImg(t)), el('div', {}, familyTip(t, 0, null))))));
+    else body.replaceChildren(...[1, 2, 3, 4, 5].flatMap((c) => [el('h4', {}, c === 5 ? 'Légendaires (5 pièces)' : `${c} pièce${c > 1 ? 's' : ''}`), el('div.cards', {}, Object.values(UNITS).filter((u) => u.cost === c).map((u) => unitCard(u.id)))]));
   };
-  for (const [k, n] of [...Object.entries(TRAITS).map(([k, t]) => [k, t.name]), ['objets', 'Objets']]) tabs.append(el('button', { 'data-k': k, onclick: () => { play('click'); show(k); } }, n));
+  for (const [k, n] of [['familles', 'Familles'], ['unites', 'Unités'], ['objets', 'Objets']]) tabs.append(el('button', { 'data-k': k, onclick: () => { play('click'); show(k); } }, n));
   book = el('div#book', {}, el('div.hd', {}, el('h2', {}, 'Grimoire'), tabs, el('button.x', { onclick: closeBook, 'aria-label': 'Fermer' }, '×')), body);
-  ui.append(book); show(Object.keys(TRAITS)[0]);
+  ui.append(book); show('familles');
 }

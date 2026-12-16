@@ -1,5 +1,5 @@
 // Dessin du plateau : unités, combats, effets des capacités.
-import { UNITS, MOBS, COMPONENTS, COMBOS, TRAITS, isComponent, monstersFor } from '/shared/data.js';
+import { UNITS, MOBS, COMPONENTS, COMBOS, TRAITS, isComponent, monstersFor, unitImg, cardImg, traitImg } from '/shared/data.js';
 import { SPRITES } from '/shared/sprites.js';
 import { Sim, mirror } from '/shared/sim.js';
 import { W, H, cell, BENCH, BENCH_TOP, ITEMS, CHESTS, CHESTS_TOP, hexPath } from './geo.js';
@@ -8,9 +8,9 @@ import { play } from './audio.js';
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const TAU = Math.PI * 2;
 export const COL = { poison: '#9be53a', arcane: '#6fc3ff', fire: '#ff8b3a', ice: '#a8ecff', shadow: '#a066ff', mud: '#8d7a3c', web: '#eaf7dc',
-  void: '#9a4dff', time: '#ffd36b', crystal: '#eaa8ff', bolt: '#bfe2ff', dart: '#9be53a', flask: '#9be53a', venom: '#9be53a' };
+  void: '#9a4dff', time: '#ffd36b', crystal: '#eaa8ff', leaf: '#8fe07a', bone: '#e8e0c4', sun: '#ffd45a', blood: '#ff4a62', soul: '#b79bff', sand: '#ffcf7a', bolt: '#bfe2ff', dart: '#9be53a', flask: '#9be53a', venom: '#9be53a' };
 const img = {}, white = {};
-const spriteOf = (id) => SPRITES[id] || MOBS[id].art;
+const spriteOf = (id) => SPRITES[id] || (UNITS[id] || MOBS[id]).art;
 const ready = (i) => i && (i.naturalWidth || i.raster);
 // 4 essais : une image ratée au démarrage laisserait une case vide dans la boutique
 const load = async (src) => {
@@ -28,15 +28,15 @@ function raster(i, w, h) {
   const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(i, 0, 0, w, h); c.raster = true; return c;
 }
 export async function loadImages(progress) {
-  const jobs = [...Object.keys(SPRITES).map((id) => ['u:' + id, `/img/units/${id}.webp`]), ...Object.keys(COMPONENTS).map((id) => ['i:' + id, `/img/items/${id}.svg`]),
+  const jobs = [...Object.keys(UNITS).map((id) => ['u:' + id, unitImg(id)]), ...Object.keys(COMPONENTS).map((id) => ['i:' + id, `/img/items/${id}.svg`]),
     ...Object.keys(MOBS).map((id) => ['u:' + id, `/img/monstres/${id}.svg`]), ['coffre', '/img/coffre.svg'], ['map', '/img/map.jpg'],
     // utilisées par la boutique et les fiches : chargées avant la partie pour ne jamais s'afficher vides
-    ...Object.keys(UNITS).map((id) => ['c:' + id, `/img/cards/${id}.webp`]), ...Object.keys(TRAITS).map((id) => ['t:' + id, `/img/trait-${id}.webp`])];
+    ...Object.keys(UNITS).map((id) => ['c:' + id, cardImg(id)]), ...Object.keys(UNITS).filter((id) => UNITS[id].color).map((id) => ['s:' + id, cardImg(id, 'shop')]), ...Object.keys(TRAITS).map((id) => ['t:' + id, traitImg(id)])];
   let n = 0;
   await Promise.all(jobs.map(async ([k, src]) => { img[k] = await load(src); progress(++n / jobs.length); }));
-  for (const id in MOBS) img['u:' + id] = raster(img['u:' + id], 420, 420);
+  for (const id of [...Object.keys(MOBS), ...Object.keys(UNITS).filter((k) => UNITS[k].color)]) img['u:' + id] = raster(img['u:' + id], 420, 420);
   img.coffre = raster(img.coffre, 240, 200);
-  for (const id of [...Object.keys(SPRITES), ...Object.keys(MOBS)]) { // silhouette blanche pour l'éclat d'impact
+  for (const id of [...Object.keys(UNITS), ...Object.keys(MOBS)]) { // silhouette blanche pour l'éclat d'impact
     const c = document.createElement('canvas'), S = spriteOf(id); c.width = S.w; c.height = S.h;
     const x = c.getContext('2d'); if (ready(img['u:' + id])) x.drawImage(img['u:' + id], 0, 0);
     x.globalCompositeOperation = 'source-in'; x.fillStyle = '#fff'; x.fillRect(0, 0, S.w, S.h); white[id] = c;
@@ -67,7 +67,7 @@ function drawUnit(o) {
     ctx.beginPath(); ctx.ellipse(o.x, o.y + 3, 33 * o.s, 12 * o.s, 0, 0, TAU); ctx.stroke();
   }
   ctx.globalAlpha = al;
-  const face = (o.face || 1) * (FACING[sid] || 1), br = Math.sin((o.t || 0) * 2.6 + (o.seed || 0) * 1.7) * 0.014;
+  const face = UNITS[sid]?.color ? 1 : (o.face || 1) * (FACING[sid] || 1), /* un chiffre ne se retourne pas */ br = Math.sin((o.t || 0) * 2.6 + (o.seed || 0) * 1.7) * 0.014;
   ctx.translate(o.x + (o.ox || 0), o.y + 6 * o.s + (o.oy || 0));
   if (o.rot) ctx.rotate(o.rot);
   ctx.scale(face * (1 - br) * (o.sx || 1), (1 + br) * (o.sy || 1));
@@ -86,7 +86,9 @@ export function drawItem(id, x, y, r) {
   ctx.fillStyle = done ? '#3a2c12' : '#1b2430'; ctx.fill();
   ctx.lineWidth = Math.max(1.2, r * 0.12); ctx.strokeStyle = done ? '#ffcf5a' : '#8fa3b5'; ctx.stroke();
   const put = (c, cx, cy, q) => img['i:' + c].naturalWidth && ctx.drawImage(img['i:' + c], cx - q, cy - q, q * 2, q * 2);
-  if (done) { const [a, b] = COMBOS[id].from; put(a, x - r * 0.3, y - r * 0.3, r * 0.6); put(b, x + r * 0.32, y + r * 0.32, r * 0.6); } else put(id, x, y, r * 0.78);
+  const em = COMBOS[id]?.trait && img['t:' + COMBOS[id].trait];
+  if (em) { if (em.naturalWidth) ctx.drawImage(em, x - r * 0.78, y - r * 0.78, r * 1.56, r * 1.56); }
+  else if (done) { const [a, b] = COMBOS[id].from; put(a, x - r * 0.3, y - r * 0.3, r * 0.6); put(b, x + r * 0.32, y + r * 0.32, r * 0.6); } else put(id, x, y, r * 0.78);
   ctx.restore();
 }
 function drawStar(x, y, r, col) {
@@ -119,6 +121,8 @@ function bolt(x0, y0, x1, y1, col, w) {
   for (let i = 1; i < n; i++) ctx.lineTo(x0 + ((x1 - x0) * i) / n + (Math.random() - 0.5) * 22, y0 + ((y1 - y0) * i) / n + (Math.random() - 0.5) * 22);
   ctx.lineTo(x1, y1); ctx.strokeStyle = col; ctx.lineWidth = w * 3; ctx.globalAlpha *= 0.35; ctx.stroke(); ctx.globalAlpha /= 0.35; ctx.strokeStyle = '#fff'; ctx.lineWidth = w; ctx.stroke();
 }
+
+const castColor = (u) => (u.def.traits[0] ? TRAITS[u.def.traits[0]].color : '#ff9a5a');
 
 // ── Combat rejoué ──
 export class Fight {
@@ -175,7 +179,7 @@ export class Fight {
     } else if (e.type === 'die') { const m = this.mid(u); this.v(u).die = this.now; this.spark(m.x, m.y, '#d8d8e8', 12, 110, 4); }
     else if (e.type === 'cast') {
       this.v(u).cast = this.now; play('cast');
-      const col = u.def.traits.includes('magicien') ? '#c58cf5' : '#a8e04a';
+      const col = castColor(u);
       this.addFx(0.5, (k) => { const p = this.pos(u); ctx.save(); ctx.globalAlpha = 1 - k; ctx.strokeStyle = col; ctx.lineWidth = 5 * (1 - k) + 1; ctx.beginPath(); ctx.ellipse(p.x, p.y + 3, 20 + 38 * k, 8 + 15 * k, 0, 0, TAU); ctx.stroke(); ctx.restore(); }, true);
       if (u.def.cost >= 3) this.nums.push({ key: u.key, kind: 'name', text: e.name, t0: this.now, dur: 1.1, ally: this.side(u) === 0 });
     } else if (e.type === 'attack') {
@@ -213,7 +217,7 @@ export class Fight {
       }
       case 'pool': {
         const p = this.area(e.r, e.c, e.rad);
-        this.addFx(e.dur, (k, t) => { const a = Math.min(1, k * 8, (1 - k) * 6); ctx.save(); ctx.globalAlpha = a * 0.45; ctx.fillStyle = '#7fd62a'; ctx.beginPath(); ctx.ellipse(p.x, p.y, p.rx, p.ry, 0, 0, TAU); ctx.fill(); ctx.strokeStyle = '#d4ff7a'; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = a * 0.8;
+        this.addFx(e.dur, (k, t) => { const a = Math.min(1, k * 8, (1 - k) * 6); ctx.save(); ctx.globalAlpha = a * 0.45; ctx.fillStyle = e.col ? col : '#7fd62a'; ctx.beginPath(); ctx.ellipse(p.x, p.y, p.rx, p.ry, 0, 0, TAU); ctx.fill(); ctx.strokeStyle = e.col ? '#fff' : '#d4ff7a'; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = a * 0.8;
           for (let i = 0; i < 9; i++) { const q = (t * 0.7 + i * 0.37) % 1, an = i * 2.4; ctx.beginPath(); ctx.arc(p.x + Math.cos(an) * p.rx * 0.7 * ((i % 4) / 4 + 0.2), p.y + Math.sin(an) * p.ry * 0.7 * ((i % 3) / 3 + 0.2), 7 * q, 0, TAU); ctx.globalAlpha = a * (1 - q); ctx.stroke(); } ctx.restore(); }, true); break;
       }
       case 'cloud': this.addFx(e.dur, (k, t) => { if (!u.alive) return; const p = this.pos(u), a = Math.min(1, k * 6, (1 - k) * 4) * 0.3;
@@ -263,8 +267,10 @@ export class Fight {
       if (!u.alive) { const d = (this.now - v.die) / 0.45; alpha *= 1 - d; rot = d * 0.5 * (ally ? -1 : 1); sy *= 1 - d * 0.4; }
       if (this.sim.over && u.alive) oy -= Math.abs(Math.sin((this.now - this.done) * 6 + u.key)) * 12;
       const stunned = u.stun > this.sim.t && !this.sim.over;
+      if (u.alive && u.chill > this.sim.t) { ctx.save(); ctx.globalAlpha = 0.5; ctx.fillStyle = '#9fe6ff'; ctx.beginPath(); ctx.ellipse(p.x, p.y + 3, 36 * p.s, 14 * p.s, 0, 0, TAU); ctx.fill(); ctx.restore(); }
+      if (u.alive && u.burn && !this.sim.over && Math.random() < 0.12) this.spark(p.x + (Math.random() - 0.5) * 40, p.y - 20, '#ff8b3a', 1, 40, 4);
       const h = drawUnit({ id: u.id, def: u.def, star: u.star, x: p.x, y: p.y, s: p.s, ox, oy, sx, sy, rot, alpha, flash: v.flash * 0.65, face: this.flip ? -u.face : u.face, t: stunned ? 0 : this.now, seed: u.key,
-        glow: c < 1 ? (u.def.traits.includes('magicien') ? '#c58cf5' : '#a8e04a') : u.ghost ? '#9a5cff' : null });
+        glow: c < 1 ? castColor(u) : u.ghost ? '#9a5cff' : null });
       this.hits.push({ x: p.x, y: p.y - h / 2, w: (u.def.wide ? 64 : 36) * p.s, h: h / 2 + 8, u });
       if (u.alive) bars.push(() => {
         const y = p.y - h - 14 * p.s, s = u.summon ? p.s * 0.62 : p.s;

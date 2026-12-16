@@ -6,6 +6,7 @@ import { dirname, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Game } from './game.js';
+import { generated } from './placeholders.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 try { process.loadEnvFile(join(ROOT, '.env')); } catch { /* pas de .env : mode navigateur seulement */ }
@@ -57,6 +58,8 @@ const server = http.createServer(async (req, res) => {
       for await (const c of req) { body += c; if (body.length > 4000) return json(413, { error: 'trop long' }); }
       try { return json(200, await discordLogin(String(JSON.parse(body).code))); } catch (e) { console.error('Connexion Discord :', e.message); return json(401, { error: 'Connexion Discord refusée' }); }
     }
+    const gen = generated(path);
+    if (gen) { res.writeHead(200, { 'Content-Type': MIME['.svg'], 'Cache-Control': 'public, max-age=300' }); return res.end(gen); }
     if (path === '/') path = '/index.html';
     const shared = path.startsWith('/shared/'), base = join(ROOT, shared ? 'shared' : 'public');
     const file = normalize(join(base, shared ? path.slice(7) : path));

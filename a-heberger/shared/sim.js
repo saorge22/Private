@@ -4,7 +4,7 @@
 //  à partir des mêmes données et de la même graine (seed).
 //  → Rien d'aléatoire hors de rng(), et pas de Math.sin/pow/hypot ici.
 // ─────────────────────────────────────────────────────────────
-import { UNITS, MOBS, SPIDERLING, TRAITS, STAR_HP, STAR_AD, POISON_MAX, itemStats, traitsOf } from './data.js';
+import { UNITS, MOBS, SPIDERLING, TRAITS, STAR_HP, STAR_AD, POISON_MAX, itemStats, traitsOf, unitTraits, traitBonus } from './data.js';
 
 export const ROWS = 6, COLS = 7, DT = 0.05;
 const OVERTIME = 30, MAX_TIME = 45, MOVE_TIME = 0.42;
@@ -43,7 +43,7 @@ export class Sim {
   constructor({ seed, a, b }) {
     this.rng = makeRng(seed);
     this.t = 0; this.units = []; this.later = []; this.zones = []; this.events = [];
-    this.over = false; this.winner = null; this.nextUid = 1;
+    this.over = false; this.winner = null; this.nextUid = 1; this.nextTime = 6;
     this.traits = [traitsOf(a.filter((u) => !u.neutral)), traitsOf(b.filter((u) => !u.neutral))];
     a.forEach((u) => this.add(u, 0, u));
     b.forEach((u) => this.add(u, 1, mirror(u)));
@@ -53,6 +53,12 @@ export class Sim {
       const j = Math.floor(this.rng() * (i + 1));
       [this.order[i], this.order[j]] = [this.order[j], this.order[i]];
     }
+    // Assassins : bond derrière les lignes ennemies
+    for (const u of this.units) if (u.lv.assassin) this.after(0.2 + this.rng() * 0.2, () => {
+      if (!u.alive) return;
+      const f = this.foes(u).sort((x, y) => dist(u, y) - dist(u, x) || x.key - y.key)[0];
+      if (f && dist(u, f) > 1) { this.blink(u, f.r, f.c); u.target = f; this.faceTo(u, f); }
+    });
     this.checkEnd();
   }
 
@@ -67,6 +73,7 @@ export class Sim {
       shields: [], stun: 0, untarget: 0, taunt: null, buffs: [], healCut: 0, shred: 0, shredPct: 0, auraMr: 0,
       poison: null, burn: null, cd: 0.2 + this.rng() * 0.3, castEnd: 0, move: null, target: null,
       attacks: 0, casts: 0, titan: 0, saved: false, face: side === 0 ? 1 : -1, dmg: 0, born: this.t,
+      traits: over || src.neutral ? [] : unitTraits(src), lv: {}, chill: 0, chillPct: 0, crit: 0.25, critDmg: 1.4, rage: 0, vanished: false, reborn: false, regen: this.t + 1,
     };
     if (over?.hp) { u.maxHp = over.hp; u.baseAd = over.ad; }
     for (const it of u.items) {
@@ -74,7 +81,12 @@ export class Sim {
       u.adPct += st.ad || 0; u.asPct += st.as || 0; u.ap += st.ap || 0; u.mana += st.mana || 0;
       u.armor += st.armor || 0; u.mr += st.mr || 0; u.maxHp += st.hp || 0; u.range += st.range || 0;
     }
-    if (!u.neutral && !u.summon && d.traits.includes('magicien')) u.ap += TRAITS.magicien.ap[this.traits[side].magicien.lvl];
+    if (!u.neutral && !u.summon) {
+      const tr = this.traits[side], x = traitBonus(u.traits, tr);
+      for (const t of u.traits) u.lv[t] = tr[t].lvl; // paliers actifs de ses propres familles
+      u.ap += x.ap; u.maxHp += x.hp; u.armor += x.armor; u.mr += x.mr; u.adPct += x.ad; u.asPct += x.as;
+      if (u.lv.assassin) { u.crit += TRAITS.assassin.crit[u.lv.assassin] / 100; u.critDmg += TRAITS.assassin.critDmg[u.lv.assassin] / 100; }
+    }
     if (u.maxMana) u.mana = Math.min(u.mana, u.maxMana);
     u.maxHp = Math.round(u.maxHp); u.hp = u.maxHp;
     u.aura = u.items.filter((i) => i === 'larme+ceinture' || i === 'armure+ceinture' || i === 'baguette+larme').map((i) => ({ i, next: i === 'armure+ceinture' ? 1 : i === 'larme+ceinture' ? 4 : 5 }));
@@ -94,7 +106,7 @@ export class Sim {
   as(u) {
     let p = u.asPct;
     for (const b of u.buffs) if (b.until > this.t) p += b.as;
-    return Math.min(3, u.def.as * (1 + p / 100));
+    return Math.min(3, u.def.as * (1 + p / 100) * (u.chill > this.t ? 1 - u.chillPct / 100 : 1));
   }
 
   // Case libre la plus proche d'un point (parcours en largeur)
@@ -117,6 +129,10 @@ export class Sim {
     if (!dst.alive || n <= 0) return 0;
     if (dst.untarget > this.t && !o.dot) return 0;
     if (src && this.has(src, 'epee+arc') && dst.maxHp > 1500) n *= 1.25;
+    if (src && !o.dot) {
+      if (src.lv.ombre) n *= 1 + TRAITS.ombre.dmg[src.lv.ombre] / 100;
+      if (src.lv.givre && dst.chill > this.t) n *= 1 + TRAITS.givre.dmg[src.lv.givre] / 100;
+    }
     let res = kind === 'phys' ? dst.armor : kind === 'magic' ? dst.mr : 0;
     if (dst.shred > this.t) res *= 1 - dst.shredPct / 100;
     if (kind === 'magic' && dst.auraMr > this.t) res *= 0.7;
@@ -141,11 +157,20 @@ export class Sim {
       this.emit('fx', { k: 'angel', key: dst.key });
       this.heal(dst, dst.maxHp * 0.25);
     }
+    if (dst.hp > 0 && dst.hp < dst.maxHp * 0.5 && !dst.vanished && dst.lv.ombre) {
+      dst.vanished = true; dst.untarget = this.t + 1; dst.stun = 0;
+      this.emit('fx', { k: 'burst', r: dst.r, c: dst.c, rad: 0.5, col: 'shadow' });
+    }
     if (dst.hp <= 0) this.kill(dst, src);
     return full;
   }
 
   kill(u, by) {
+    if (u.lv.mortvivant && !u.reborn) {
+      u.reborn = true; u.hp = (u.maxHp * TRAITS.mortvivant.revive[u.lv.mortvivant]) / 100;
+      u.poison = u.burn = null; u.untarget = this.t + 0.7; u.stun = this.t + 0.7; u.castEnd = 0;
+      this.emit('fx', { k: 'angel', key: u.key }); return;
+    }
     u.hp = 0; u.alive = false;
     this.emit('die', { key: u.key, by: by?.key });
     const foeSide = 1 - u.side;
@@ -180,9 +205,20 @@ export class Sim {
   }
   burn(src, dst, pct, dur) {
     if (!dst.alive) return;
-    if (!dst.burn || dst.burn.until <= this.t) dst.burn = { next: this.t + 1 };
-    dst.burn.pct = pct; dst.burn.until = this.t + dur; dst.burn.src = src;
+    if (!dst.burn || dst.burn.until <= this.t) dst.burn = { next: this.t + 1, pct: 0, until: 0 };
+    dst.burn.pct = Math.max(dst.burn.pct, pct); dst.burn.until = Math.max(dst.burn.until, this.t + dur); dst.burn.src = src;
     dst.healCut = Math.max(dst.healCut, this.t + dur);
+  }
+
+  chill(dst, pct, dur) {
+    if (!dst.alive || dst.untarget > this.t) return;
+    dst.chillPct = dst.chill > this.t ? Math.max(dst.chillPct, pct) : pct;
+    dst.chill = Math.max(dst.chill, this.t + dur);
+  }
+  /** Effets de famille déclenchés par chaque attaque ou sort */
+  onHit(u, f) {
+    if (u.lv.givre) this.chill(f, TRAITS.givre.slow[u.lv.givre], 2.5);
+    if (u.lv.braise) this.burn(u, f, TRAITS.braise.burn[u.lv.braise], 3);
   }
 
   // ── Boucle ──
@@ -194,6 +230,16 @@ export class Sim {
       if (due.length) {
         this.later = this.later.filter((x) => x.at > this.t + 1e-9);
         due.sort((x, y) => x.at - y.at).forEach((x) => x.fn());
+      }
+    }
+    if (this.t >= this.nextTime) { // famille Éternel
+      this.nextTime += 6;
+      for (const side of [0, 1]) {
+        const l = this.traits[side].eternel.lvl;
+        if (l) for (const u of this.units) if (u.alive && u.side === side && !u.summon) {
+          this.heal(u, (u.maxHp * TRAITS.eternel.heal[l]) / 100); u.mana = Math.min(u.maxMana, u.mana + TRAITS.eternel.mana[l]);
+          this.emit('fx', { k: 'healwave', r: u.r, c: u.c, rad: 0.5 });
+        }
       }
     }
     for (const z of this.zones) if (z.next <= this.t && z.until >= this.t) { z.next += 0.5; z.tick(); }
@@ -217,6 +263,7 @@ export class Sim {
       else if (b.next <= t) { b.next += 1; this.deal(b.src, u, (u.maxHp * b.pct) / 100, 'true', { dot: 'burn' }); }
     }
     if (!u.alive) return;
+    if (u.lv.sylvestre && t >= u.regen) { u.regen += 1; this.heal(u, (u.maxHp * TRAITS.sylvestre.regen[u.lv.sylvestre]) / 100, true); }
     for (const a of u.aura) if (a.next <= t) {
       if (a.i === 'armure+ceinture') { a.next += 1; this.around(u, 2, this.foes(u)).forEach((f) => this.burn(u, f, 1, 1.5)); }
       else if (a.i === 'larme+ceinture') {
@@ -293,16 +340,18 @@ export class Sim {
 
   attack(u, tg) {
     u.cd = 1 / this.as(u); u.attacks++;
-    const crit = this.rng() < 0.25;
+    const crit = this.rng() < u.crit;
     if (this.has(u, 'arc+baguette')) u.asPct += 5;
+    if (u.lv.guerrier && u.rage < 10) { u.rage++; u.asPct += TRAITS.guerrier.rage[u.lv.guerrier]; }
     this.titan(u);
     const delay = u.def.range > 1 ? 0.1 + dist(u, tg) * 0.07 : 0.12;
     this.emit('attack', { key: u.key, to: tg.key, dur: delay, proj: u.def.proj || null });
     this.after(delay, () => {
       if (!tg.alive) return;
       const ad = this.ad(u);
-      this.deal(u, tg, ad * (crit ? 1.4 : 1), 'phys', { crit });
-      if (!u.neutral && u.def.traits.includes('poison') && this.traits[u.side].poison.lvl > 0) this.poison(u, tg);
+      this.deal(u, tg, ad * (crit ? u.critDmg : 1), 'phys', { crit });
+      this.onHit(u, tg);
+      if (u.lv.poison) this.poison(u, tg);
       this.titan(tg);
       if (this.has(tg, 'armure+armure')) this.deal(tg, u, 60, 'magic');
       if (this.has(u, 'epee+ceinture')) for (const f of this.around(tg, 1, this.foes(u))) this.deal(u, f, u.maxHp * 0.03, 'phys');
@@ -331,18 +380,20 @@ export class Sim {
       ABILITIES[u.id](this, u, tg, {
         n,
         // l'écho du palier 9 Magicien étourdit aussi moins longtemps
-        x: (k) => u.def.ability.v[k][u.star - 1] * (k === 's' ? power : 1),
+        x: (k) => u.def.ability.v[k][u.star - 1] * (k === 's' || k === 't' ? power : 1),
         p: (k) => (u.def.ability.v[k][u.star - 1] * u.ap * power) / 100,
         hit: (f, dmg) => {
-          const r = this.deal(u, f, dmg, 'magic');
+          const crit = u.lv.assassin && this.rng() < u.crit;
+          const r = this.deal(u, f, dmg * (crit ? u.critDmg : 1), 'magic', { crit });
+          this.onHit(u, f);
           if (this.has(u, 'baguette+ceinture')) this.burn(u, f, 1.2, 5);
-          if (u.def.traits.includes('poison')) this.poison(u, f);
+          if (u.traits.includes('poison')) this.poison(u, f);
           return r;
         },
       });
     };
     this.after(0.25, () => { if (u.stun <= this.t) run(1); });
-    if (!u.neutral && u.def.traits.includes('magicien') && this.traits[u.side].magicien.lvl >= 4) this.after(0.95, () => run(0.3));
+    if (u.lv.magicien >= 4) this.after(0.95, () => run(0.3));
   }
 
   // Ennemi entouré du plus grand nombre de ses alliés
@@ -373,6 +424,10 @@ export class Sim {
 //  a.p('clé') = valeur × puissance magique, a.hit(ennemi, dégâts)
 // ─────────────────────────────────────────────────────────────
 const byHp = (a, b) => a.hp / a.maxHp - b.hp / b.maxHp || a.key - b.key;
+const byLife = (a, b) => a.hp - b.hp || a.key - b.key;
+const open = (s, u) => s.foes(u).filter((f) => f.untarget <= s.t); // ennemis que l'on peut viser
+const nearest = (s, u) => open(s, u).sort((a, b) => dist(a, u) - dist(b, u) || a.key - b.key);
+const shot = (s, u, f, dur, col, fn, big) => { s.emit('fx', { k: 'proj', from: u.key, to: f.key, dur, col, big }); s.after(dur, () => { if (f.alive) fn(f); }); };
 
 export const ABILITIES = {
   spore(s, u, tg, a) {
@@ -517,6 +572,93 @@ export const ABILITIES = {
       if (f.alive && f.untarget <= s.t && f.hp < (f.maxHp * a.x('x')) / 100) { s.emit('fx', { k: 'slash', key: f.key, n: 0, col: 'poison' }); s.deal(u, f, f.hp + s.shieldOf(f) + 1, 'true'); }
     }
     s.heal(u, (u.maxHp * a.x('h') * list.length) / 100);
+  },
+  // ── Nouvelles unités ──
+  squelette(s, u, tg, a) { s.emit('fx', { k: 'slash', key: tg.key, n: 0, col: 'bone' }); a.hit(tg, a.p('d')); u.adPct += a.x('b'); },
+  chasseur(s, u, tg, a) {
+    const [x0, y0] = px(u), [x1, y1] = px(tg), L = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) || 1, dx = (x1 - x0) / L, dy = (y1 - y0) / L;
+    s.emit('fx', { k: 'beam', from: u.key, r: u.r, c: u.c, r2: tg.r, c2: tg.c });
+    for (const f of s.foes(u)) { const [x, y] = px(f), vx = x - x0, vy = y - y0; if (vx * dx + vy * dy > 0 && Math.abs(vx * dy - vy * dx) < 0.55) { s.chill(f, 20, 3); a.hit(f, a.p('d')); } }
+  },
+  gobelin(s, u, tg, a) {
+    const p = { r: tg.r, c: tg.c };
+    s.emit('fx', { k: 'lob', from: u.key, ...p, dur: 0.45, col: 'fire' });
+    s.after(0.45, () => { s.emit('fx', { k: 'burst', ...p, rad: 1, col: 'fire' }); s.around(p, 1, s.foes(u)).forEach((f) => { a.hit(f, a.p('d')); s.burn(u, f, a.x('b'), 3); }); });
+  },
+  racine(s, u, tg, a) { s.shield(u, a.p('s'), 4); s.stun(tg, a.x('t')); s.emit('fx', { k: 'web', key: tg.key, dur: a.x('t') }); s.onHit(u, tg); },
+  voleur(s, u, tg, a) {
+    s.emit('fx', { k: 'slash', key: tg.key, n: 1, col: 'shadow' });
+    const m = Math.min(tg.mana, a.x('m')); tg.mana -= m; u.mana = Math.min(u.maxMana, u.mana + m);
+    const crit = u.lv.assassin && s.rng() < u.crit;
+    s.deal(u, tg, (s.ad(u) * a.x('p') * (crit ? u.critDmg : 1)) / 100, 'phys', { crit }); s.onHit(u, tg);
+  },
+  milicien(s, u, tg, a) { s.emit('fx', { k: 'slash', key: tg.key, n: 0, col: 'fire' }); a.hit(tg, a.p('d')); u.buffs.push({ as: a.x('a'), until: s.t + 4 }); },
+  archere(s, u, tg, a) { for (const f of nearest(s, u).slice(0, a.x('n'))) shot(s, u, f, 0.3, 'leaf', () => { s.deal(u, f, (s.ad(u) * a.x('p')) / 100, 'phys'); s.onHit(u, f); }); },
+  chevalier(s, u, tg, a) { s.shield(u, a.p('s'), 4); u.armor += a.x('r'); u.mr += a.x('r'); s.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 0.6, col: 'bone' }); },
+  lame(s, u, tg, a) { s.emit('fx', { k: 'slash', key: tg.key, n: 2, col: 'ice' }); s.stun(tg, a.x('t')); s.emit('fx', { k: 'freeze', key: tg.key, dur: a.x('t') }); a.hit(tg, a.p('d')); },
+  garde(s, u, tg, a) {
+    const l = s.around(u, 1, s.foes(u)); s.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 1, col: 'shadow' });
+    l.forEach((f) => a.hit(f, a.p('d'))); s.heal(u, a.p('h') * l.length);
+  },
+  golemlave(s, u, tg, a) {
+    const p = { r: u.r, c: u.c }; s.emit('fx', { k: 'burst', ...p, rad: 1, col: 'fire' }); s.emit('fx', { k: 'pool', ...p, rad: 1, dur: 3, col: 'fire' });
+    s.around(p, 1, s.foes(u)).forEach((f) => a.hit(f, a.p('d')));
+    s.zones.push({ next: s.t + 0.5, until: s.t + 3.05, tick: () => s.around(p, 1, s.foes(u)).forEach((f) => a.hit(f, a.p('z') / 2)) });
+  },
+  ours(s, u, tg, a) { s.emit('fx', { k: 'healwave', r: u.r, c: u.c, rad: 2 }); s.heal(u, a.p('h')); s.around(u, 2, s.allies(u)).forEach((x) => x.buffs.push({ as: a.x('a'), until: s.t + 4 })); },
+  liche(s, u, tg, a) {
+    const t = s.densest(u, 2) || tg, p = { r: t.r, c: t.c }; s.emit('fx', { k: 'pool', ...p, rad: 2, dur: 3, col: 'ice' });
+    s.zones.push({ next: s.t, until: s.t + 2.6, tick: () => s.around(p, 2, s.foes(u)).forEach((f) => { s.chill(f, 25, 1); a.hit(f, a.p('d') / 2); }) });
+  },
+  fantome(s, u, tg, a) { const f = open(s, u).sort(byLife)[0] || tg; shot(s, u, f, 0.35, 'soul', () => { s.deal(u, f, (s.ad(u) * a.x('p')) / 100, 'true'); s.onHit(u, f); }, 1); },
+  drakonide(s, u, tg, a) {
+    const f = s.densest(u, 1) || tg; if (dist(u, f) > 1) s.blink(u, f.r, f.c);
+    u.target = f; s.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 1, col: 'fire' });
+    s.around(u, 1, s.foes(u)).forEach((x) => { s.stun(x, a.x('t')); a.hit(x, a.p('d')); });
+  },
+  paladin(s, u, tg, a) {
+    const x = s.allies(u).filter((y) => !y.summon).sort(byHp)[0] || u;
+    s.emit('fx', { k: 'angel', key: x.key }); s.emit('fx', { k: 'burst', r: x.r, c: x.c, rad: 1, col: 'sun' });
+    s.heal(x, a.p('h')); s.around(x, 1, s.foes(u)).forEach((f) => a.hit(f, a.p('d')));
+  },
+  panthere(s, u, tg, a) {
+    for (let i = 0; i < 2; i++) s.after(i * 0.12, () => { if (tg.alive) s.emit('fx', { k: 'slash', key: tg.key, n: i, col: 'blood' }); });
+    u.buffs.push({ as: a.x('a'), until: s.t + 3 });
+    s.zones.push({ next: s.t, until: s.t + 2.6, tick: () => { if (tg.alive) a.hit(tg, a.p('d') / 2); } });
+  },
+  colosse(s, u, tg, a) {
+    s.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 2, col: 'ice' });
+    s.around(u, 2, s.foes(u)).forEach((f) => { s.stun(f, a.x('t')); s.emit('fx', { k: 'freeze', key: f.key, dur: a.x('t') }); a.hit(f, a.p('d')); });
+  },
+  vouivre(s, u, tg, a) {
+    const l = open(s, u);
+    for (let i = 0, n = a.x('n'); i < n && l.length; i++) {
+      const f = l.splice(Math.floor(s.rng() * l.length), 1)[0];
+      s.emit('fx', { k: 'burst', r: f.r, c: f.c, rad: 0.6, col: 'leaf' }); s.stun(f, a.x('t')); s.emit('fx', { k: 'web', key: f.key, dur: a.x('t') }); a.hit(f, a.p('d'));
+    }
+  },
+  sablier(s, u, tg, a) {
+    for (let i = 0, n = a.x('n'); i < n; i++) s.after(i * 0.12, () => {
+      const l = u.alive ? nearest(s, u).slice(0, 3) : []; if (!l.length) return;
+      const f = l[i % l.length]; shot(s, u, f, 0.2, 'sand', () => { s.deal(u, f, (s.ad(u) * a.x('p')) / 100, 'phys'); s.onHit(u, f); });
+    });
+  },
+  vampire(s, u, tg, a) {
+    const f = open(s, u).sort(byLife)[0] || tg; if (dist(u, f) > 1) s.blink(u, f.r, f.c);
+    u.target = f; s.faceTo(u, f); s.emit('fx', { k: 'slash', key: f.key, n: 0, col: 'blood' }); s.heal(u, (a.hit(f, a.p('d')) * a.x('h')) / 100);
+  },
+  phenix(s, u, tg, a) {
+    s.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 2, col: 'fire' });
+    s.foes(u).forEach((f) => { s.emit('fx', { k: 'burst', r: f.r, c: f.c, rad: 0.5, col: 'fire' }); a.hit(f, a.p('d')); s.burn(u, f, a.x('b'), 4); });
+    s.heal(u, (u.maxHp * a.x('h')) / 100);
+  },
+  ancien(s, u, tg, a) {
+    const t = s.densest(u, 2) || tg, p = { r: t.r, c: t.c }; s.emit('fx', { k: 'lob', from: u.key, ...p, dur: 0.7, col: 'sun' });
+    s.after(0.7, () => { s.emit('fx', { k: 'burst', ...p, rad: 2, col: 'sun' }); s.around(p, 2, s.foes(u)).forEach((f) => { s.stun(f, a.x('t')); a.hit(f, a.p('d')); }); });
+  },
+  faucheuse(s, u, tg, a) {
+    s.emit('fx', { k: 'reap', key: u.key, rad: 2 });
+    for (const f of open(s, u).sort(byLife).slice(0, a.x('n'))) { s.emit('fx', { k: 'slash', key: f.key, n: 0, col: 'shadow' }); a.hit(f, a.p('d')); if (!f.alive) u.adPct += a.x('b'); }
   },
   // ── Monstres ──
   golem(s, u, tg, a) {

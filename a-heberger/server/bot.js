@@ -1,5 +1,5 @@
 // Intelligence des bots : ils passent par les mêmes actions que les joueurs.
-import { UNITS, RULES, COMPONENTS } from '../shared/data.js';
+import { UNITS, RULES, COMPONENTS, TRAITS, traitsOf, unitTraits } from '../shared/data.js';
 
 const GOAL = [0, 2, 5, 6, 8, 9, 9]; // niveau visé par étape
 const OFFENSIVE = ['epee', 'arc', 'baguette', 'larme'];
@@ -14,9 +14,10 @@ export function botPlan(g, p) {
   const reserve = urgent ? 0 : g.stage < 3 ? 10 : g.stage < 4 ? 20 : 30;
 
   const shopping = () => {
+    const now = traitsOf(p.board);
     p.shop.forEach((id, i) => {
       if (!id) return;
-      const n = copies(id), fam = UNITS[id].traits.includes(p.pref);
+      const n = copies(id), fam = UNITS[id].traits.includes(p.pref) || (UNITS[id].cost >= 3 && UNITS[id].traits.some((t) => now[t].lvl > 0));
       if (n >= 9 || !(fam || n > 0 || all().length < p.level)) return;
       if (!p.bench.includes(null)) {
         const worst = p.bench.filter(Boolean).sort((a, b) => value(a) - value(b))[0];
@@ -31,8 +32,15 @@ export function botPlan(g, p) {
   for (let i = 0; i < 12 && p.gold >= reserve + (g.stage === 1 ? 99 : 6); i++) { act({ t: 'reroll' }); shopping(); }
 
   // Terrain : les meilleures unités, une seule de chaque
-  const best = [];
-  for (const u of all().sort((a, b) => value(b) - value(a))) if (best.length < p.level && !best.some((x) => x.id === u.id)) best.push(u);
+  // en comptant ce que chacune apporte aux familles de l'équipe
+  const best = [], cap = g.cap(p);
+  while (best.length < cap) {
+    const tr = traitsOf(best);
+    const gain = (u) => value(u) + unitTraits(u).reduce((s, t) => s + (TRAITS[t].steps.includes(tr[t].n + 1) ? 3 : 1), 0);
+    const u = all().filter((x) => !best.some((y) => y.id === x.id)).sort((a, b) => gain(b) - gain(a))[0];
+    if (!u) break;
+    best.push(u);
+  }
   for (const u of p.board.slice()) if (!best.includes(u)) {
     const i = p.bench.indexOf(null);
     act(i >= 0 ? { t: 'move', uid: u.uid, bench: i } : { t: 'sell', uid: u.uid });
@@ -47,9 +55,10 @@ export function botPlan(g, p) {
   }
   // Objets
   for (let i = p.items.length - 1; i >= 0; i--) {
-    const it = p.items[i], off = it in COMPONENTS ? OFFENSIVE.includes(it) : !it.includes('armure');
-    const t = best.filter((u) => u.items.length < 3 && (UNITS[u.id].role === 'Tank' || UNITS[u.id].range === 1) !== off).sort((a, b) => value(b) - value(a))[0]
-      || best.find((u) => u.items.length < 3);
+    const it = p.items[i], off = it in COMPONENTS ? OFFENSIVE.includes(it) : !it.includes('armure'), able = (u) => !g.cantTake(u, it);
+    if (COMPONENTS[it]?.rare && !best.some((u) => u.items.some((x) => x in COMPONENTS) && able(u))) continue; // garde la spatule pour un composant
+    const t = best.filter((u) => able(u) && (UNITS[u.id].role === 'Tank' || UNITS[u.id].range === 1) !== off).sort((a, b) => value(b) - value(a))[0]
+      || best.find(able);
     if (t) act({ t: 'equip', i, uid: t.uid });
   }
 }
