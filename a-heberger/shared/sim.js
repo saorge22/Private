@@ -5,6 +5,7 @@
 //  → Rien d'aléatoire hors de rng(), et pas de Math.sin/pow/hypot ici.
 // ─────────────────────────────────────────────────────────────
 import { UNITS, MOBS, SPIDERLING, TRAITS, STAR_HP, STAR_AD, POISON_MAX, itemStats, traitsOf, unitTraits, traitBonus } from './data.js';
+import { augStats, augSum } from './augments.js';
 
 export const ROWS = 6, COLS = 7, DT = 0.05;
 const OVERTIME = 30, MAX_TIME = 45, MOVE_TIME = 0.42;
@@ -40,13 +41,18 @@ const sideNeighbors = (side, r, c) => side === 0 ? neighbors(r, c)
 
 export class Sim {
   /** a, b : listes d'unités { uid, id, star, r, c, items } ; chaque camp est décrit vu d'en bas (rangées 3 à 5) */
-  constructor({ seed, a, b }) {
+  constructor({ seed, a, b, aa, ab }) { // aa, ab : optimisations de chaque camp
     this.rng = makeRng(seed);
     this.t = 0; this.units = []; this.later = []; this.zones = []; this.events = [];
     this.over = false; this.winner = null; this.nextUid = 1; this.nextTime = 6;
     this.traits = [traitsOf(a.filter((u) => !u.neutral)), traitsOf(b.filter((u) => !u.neutral))];
+    this.augs = [aa || [], ab || []];
+    this.active = this.traits.map((t) => Object.values(t).filter((x) => x.lvl > 0).length);
+    this.fx = this.augs.map((l) => Object.fromEntries(['openShield', 'manaTick', 'regen', 'lastStand', 'boom', 'execute', 'revive', 'storm', 'ramp', 'glass'].map((k) => [k, augSum(l, 'fx', k)])));
+    this.hasFx = this.fx.map((f) => Object.values(f).some(Boolean)); this.nextSec = 1; this.nextStorm = 4;
     a.forEach((u) => this.add(u, 0, u));
     b.forEach((u) => this.add(u, 1, mirror(u)));
+    for (const u of this.units) if (this.fx[u.side].openShield) this.shield(u, this.fx[u.side].openShield, 8);
     // ordre d'action mélangé : aucun camp n'est avantagé
     this.order = this.units.slice();
     for (let i = this.order.length - 1; i > 0; i--) {
@@ -73,7 +79,7 @@ export class Sim {
       shields: [], stun: 0, untarget: 0, taunt: null, buffs: [], healCut: 0, shred: 0, shredPct: 0, auraMr: 0,
       poison: null, burn: null, cd: 0.2 + this.rng() * 0.3, castEnd: 0, move: null, target: null,
       attacks: 0, casts: 0, titan: 0, saved: false, face: side === 0 ? 1 : -1, dmg: 0, born: this.t,
-      traits: over || src.neutral ? [] : unitTraits(src), lv: {}, chill: 0, chillPct: 0, crit: 0.25, critDmg: 1.4, rage: 0, vanished: false, reborn: false, regen: this.t + 1,
+      traits: over || src.neutral ? [] : unitTraits(src), lv: {}, chill: 0, chillPct: 0, crit: 0.25, critDmg: 1.4, rage: 0, vanished: false, reborn: false, regen: this.t + 1, vamp: 0, dmgPct: 0, reduce: 0, last: false,
     };
     if (over?.hp) { u.maxHp = over.hp; u.baseAd = over.ad; }
     for (const it of u.items) {
@@ -86,9 +92,15 @@ export class Sim {
       for (const t of u.traits) u.lv[t] = tr[t].lvl; // paliers actifs de ses propres familles
       u.ap += x.ap; u.maxHp += x.hp; u.armor += x.armor; u.mr += x.mr; u.adPct += x.ad; u.asPct += x.as;
       if (u.lv.assassin) { u.crit += TRAITS.assassin.crit[u.lv.assassin] / 100; u.critDmg += TRAITS.assassin.critDmg[u.lv.assassin] / 100; }
+      if (this.augs[side].length) {
+        const g = augStats(this.augs[side], d, src.r, this.active[side]);
+        u.maxHp = (u.maxHp + g.hp) * (1 + g.hpPct / 100); u.adPct += g.ad; u.ap += g.ap; u.asPct += g.as; u.armor += g.armor; u.mr += g.mr;
+        u.mana += g.mana; u.crit += g.crit / 100; u.vamp = g.vamp; u.dmgPct = g.dmg; u.reduce = g.reduce;
+      }
     }
     if (u.maxMana) u.mana = Math.min(u.mana, u.maxMana);
     u.maxHp = Math.round(u.maxHp); u.hp = u.maxHp;
+    if (this.fx[side].glass && !u.summon) u.hp *= this.fx[side].glass / 100;
     u.aura = u.items.filter((i) => i === 'larme+ceinture' || i === 'armure+ceinture' || i === 'baguette+larme').map((i) => ({ i, next: i === 'armure+ceinture' ? 1 : i === 'larme+ceinture' ? 4 : 5 }));
     this.units.push(u);
     return u;
@@ -133,6 +145,8 @@ export class Sim {
       if (src.lv.ombre) n *= 1 + TRAITS.ombre.dmg[src.lv.ombre] / 100;
       if (src.lv.givre && dst.chill > this.t) n *= 1 + TRAITS.givre.dmg[src.lv.givre] / 100;
     }
+    if (src?.dmgPct) n *= 1 + src.dmgPct / 100;
+    if (dst.reduce) n *= 1 - dst.reduce / 100;
     let res = kind === 'phys' ? dst.armor : kind === 'magic' ? dst.mr : 0;
     if (dst.shred > this.t) res *= 1 - dst.shredPct / 100;
     if (kind === 'magic' && dst.auraMr > this.t) res *= 0.7;
@@ -149,6 +163,7 @@ export class Sim {
     if (src) {
       src.dmg += full;
       if (this.has(src, 'epee+baguette') && src.alive) this.heal(src, full * 0.22, true);
+      if (src.vamp && src.alive) this.heal(src, (full * src.vamp) / 100, true);
     }
     if (dst.maxMana && this.t >= dst.manaLock) dst.mana = Math.min(dst.maxMana, dst.mana + Math.min(40, (lost / dst.maxHp) * 60));
     this.emit('dmg', { key: dst.key, n: full, kind: o.dot || kind, crit: o.crit });
@@ -161,18 +176,26 @@ export class Sim {
       dst.vanished = true; dst.untarget = this.t + 1; dst.stun = 0;
       this.emit('fx', { k: 'burst', r: dst.r, c: dst.c, rad: 0.5, col: 'shadow' });
     }
+    const ex = src && !src.summon && this.fx[src.side].execute;
+    if (ex && dst.hp > 0 && src.side !== dst.side && dst.hp < (dst.maxHp * ex) / 100) { dst.hp = 0; this.emit('fx', { k: 'slash', key: dst.key, n: 0, col: 'blood' }); }
     if (dst.hp <= 0) this.kill(dst, src);
     return full;
   }
 
   kill(u, by) {
-    if (u.lv.mortvivant && !u.reborn) {
-      u.reborn = true; u.hp = (u.maxHp * TRAITS.mortvivant.revive[u.lv.mortvivant]) / 100;
+    const fx = this.fx[u.side], undead = u.lv.mortvivant && !u.reborn;
+    if (undead || (fx.revive > 0 && !u.summon && !u.risen)) {
+      if (undead) { u.reborn = true; u.hp = (u.maxHp * TRAITS.mortvivant.revive[u.lv.mortvivant]) / 100; }
+      else { u.risen = true; fx.revive--; u.hp = u.maxHp * 0.45; } // optimisation Nécromancie
       u.poison = u.burn = null; u.untarget = this.t + 0.7; u.stun = this.t + 0.7; u.castEnd = 0;
       this.emit('fx', { k: 'angel', key: u.key }); return;
     }
     u.hp = 0; u.alive = false;
     this.emit('die', { key: u.key, by: by?.key });
+    if (fx.boom && !u.summon) {
+      this.emit('fx', { k: 'burst', r: u.r, c: u.c, rad: 1, col: 'fire' });
+      for (const v of this.around(u, 1, this.foes(u))) this.deal(u, v, (u.maxHp * fx.boom) / 100, 'magic');
+    }
     const foeSide = 1 - u.side;
     if (u.poison && this.traits[foeSide].poison.lvl >= 4) {
       const n = Math.ceil(u.poison.n / 2), src = u.poison.src;
@@ -242,10 +265,35 @@ export class Sim {
         }
       }
     }
+    if (this.hasFx[0] || this.hasFx[1]) this.teamFx();
     for (const z of this.zones) if (z.next <= this.t && z.until >= this.t) { z.next += 0.5; z.tick(); }
     this.zones = this.zones.filter((z) => z.until > this.t);
     for (const u of this.order) if (u.alive) this.update(u);
     this.checkEnd();
+  }
+
+  /** Optimisations qui agissent pendant le combat */
+  teamFx() {
+    const sec = this.t >= this.nextSec, storm = this.t >= this.nextStorm;
+    if (sec) this.nextSec += 1;
+    if (storm) this.nextStorm += 4;
+    for (const side of [0, 1]) {
+      const f = this.fx[side];
+      if (!this.hasFx[side]) continue;
+      const own = this.units.filter((u) => u.alive && u.side === side && !u.summon);
+      if (sec) for (const u of own) {
+        if (f.regen) this.heal(u, (u.maxHp * f.regen) / 100, true);
+        if (f.manaTick && u.maxMana && this.t >= u.manaLock) u.mana = Math.min(u.maxMana, u.mana + f.manaTick);
+        if (f.ramp) { u.adPct += f.ramp; u.ap += f.ramp; }
+      }
+      if (f.lastStand && own.length === 1 && !own[0].last && this.units.some((u) => !u.alive && u.side === side && !u.summon)) {
+        const u = own[0]; u.last = true; u.asPct += 120; u.reduce = 100 - (100 - u.reduce) * 0.5; this.heal(u, u.maxHp * 0.6); this.emit('fx', { k: 'angel', key: u.key });
+      }
+      if (storm && f.storm) for (const v of this.units.filter((x) => x.alive && x.side !== side)) {
+        this.emit('fx', { k: 'burst', r: v.r, c: v.c, rad: 0.5, col: 'bolt' });
+        this.deal(null, v, (v.maxHp * f.storm) / 100, 'magic');
+      }
+    }
   }
 
   update(u) {
@@ -413,6 +461,7 @@ export class Sim {
     this.over = true;
     this.winner = a && b ? null : a ? 0 : b ? 1 : null;
   }
+  losses(side) { return this.units.filter((u) => !u.alive && u.side === side && !u.summon).length; }
   survivors(side) { return this.units.filter((u) => u.alive && u.side === side && !u.summon).length; }
   /** Calcule tout le combat d'un coup (serveur) */
   run() { while (!this.over) { this.step(); this.events.length = 0; } return this; }

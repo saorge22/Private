@@ -3,10 +3,12 @@ import {
   UNITS, COMPONENTS, COMBOS, RULES, TRAITS, combine, isComponent, itemInfo, unitTraits, xpNeeded, sellValue, streakGold, interestOf,
   traitsOf, monstersFor, roundType, roundsIn,
 } from '../shared/data.js';
+import { AUGMENTS, AUG_ROUNDS, AUG_ODDS, augSum } from '../shared/augments.js';
 import { Sim, DT } from '../shared/sim.js';
-import { botPlan } from './bot.js';
+import { botPlan, botAugment } from './bot.js';
 
 const COMPS = Object.keys(COMPONENTS).filter((i) => !COMPONENTS[i].rare), RARE = Object.keys(COMPONENTS).filter((i) => COMPONENTS[i].rare);
+const FULL = Object.keys(COMBOS).filter((i) => !COMBOS[i].trait && !COMBOS[i].crown), EMBLEMS = Object.keys(COMBOS).filter((i) => COMBOS[i].trait);
 const BOT_NAMES = ['Grizou', 'Mandragore', 'Vieux Crapaud', 'Dame Ciguë', 'Pip le Gobelin', 'Maître Orbe', 'Belladone', 'Sire Fiole', 'Luciole', 'Brume'];
 
 export class Game {
@@ -46,7 +48,8 @@ export class Game {
   newPlayer(id, name, avatar, bot) {
     return { id, name, avatar, bot, connected: true, hp: RULES.startHp, gold: 3, level: 1, xp: 0, streak: 0,
       board: [], bench: Array(RULES.benchSize).fill(null), shop: [], locked: false, items: [], alive: true, place: 0,
-      ready: false, lastOpp: [], note: null, pref: null, botAt: 0 };
+      ready: false, lastOpp: [], note: null, pref: null, botAt: 0,
+      augs: [], seen: [], choice: null, free: 0, rounds: 0, saved: false }; // optimisations ; free : relances gratuites
   }
   start() {
     if (this.phase !== 'lobby' || !this.players.length) return;
@@ -74,7 +77,7 @@ export class Game {
     else if (this.phase === 'plan') {
       let botsDone = true;
       for (const p of this.alive()) if (p.bot && p.botAt) {
-        if (t >= p.botAt) { p.botAt = 0; botPlan(this, p); this.onChange(); } else botsDone = false;
+        if (t >= p.botAt) { p.botAt = 0; if (p.choice) botAugment(this, p); botPlan(this, p); this.onChange(); } else botsDone = false;
       }
       const humans = this.alive().filter((p) => !p.bot && p.connected);
       if (t >= this.deadline || (botsDone && humans.length && humans.every((p) => p.ready))) this.startCombat();
@@ -88,23 +91,78 @@ export class Game {
   beginRound(first) {
     this.fights = [];
     const type = roundType(this.stage, this.round);
+    const tier = !first && AUG_ROUNDS.includes(this.stage + '-' + this.round) ? this.augTier() : null;
     for (const p of this.alive()) {
-      p.ready = false; p.note = null;
+      p.ready = false; p.choice = null; p.note = null;
       if (!first) {
         const base = this.stage === 1 ? 2 : this.stage === 2 && this.round < 3 ? 2 + this.round : 5;
-        const inc = { base, interest: interestOf(p.gold), streak: this.stage > 1 ? streakGold(p.streak) : 0 };
+        const inc = { base, interest: interestOf(p.gold, 5 + this.aug(p, 'interest')), streak: this.stage > 1 ? streakGold(p.streak) : 0 };
         p.gold += inc.base + inc.interest + inc.streak;
         p.income = inc;
         if (this.stage > 1 || this.round > 2) this.addXp(p, RULES.xpPerRound);
+        this.augRound(p);
       }
       this.merge(p);
       if (!p.locked || !p.shop.some(Boolean)) this.roll(p);
       p.locked = false;
+      if (tier) this.offerAugments(p, tier);
       if (p.bot) p.botAt = this.now() + (600 + this.random() * 3500) / this.speed;
     }
     if (type === 'draft') this.beginDraft();
-    else this.setPhase('plan', this.stage === 1 ? RULES.firstPlanTime : RULES.planTime);
+    else this.setPhase('plan', (this.stage === 1 ? RULES.firstPlanTime : RULES.planTime) + (tier ? RULES.augTime : 0));
     this.onChange();
+  }
+
+  // ── Optimisations ──
+  /** Somme d'un effet permanent des optimisations du joueur */
+  aug(p, key) { return augSum(p.augs, 'eco', key); }
+  augTier() {
+    let x = this.random() * 100;
+    for (const t in AUG_ODDS) { if (x < AUG_ODDS[t]) return t; x -= AUG_ODDS[t]; }
+    return 'or';
+  }
+  /** Une optimisation du palier, jamais déjà vue par ce joueur */
+  drawAugment(p, tier) {
+    const id = this.pick(Object.keys(AUGMENTS).filter((i) => AUGMENTS[i].tier === tier && !p.seen.includes(i)));
+    p.seen.push(id); return id;
+  }
+  offerAugments(p, tier) { p.choice = { tier, opts: [0, 1, 2].map(() => this.drawAugment(p, tier)), used: [false, false, false] }; }
+  takeAugment(p, i) {
+    const id = p.choice?.opts[i];
+    if (!id) return;
+    p.choice = null; p.augs.push(id);
+    const n = AUGMENTS[id].now || {};
+    p.gold += n.gold || 0; p.free += n.free || 0;
+    if (n.hp) p.hp = Math.min(RULES.startHp, p.hp + n.hp);
+    if (n.xp) this.addXp(p, n.xp);
+    for (let k = 0; k < (n.comps || 0); k++) p.items.push(this.pick(COMPS));
+    for (let k = 0; k < (n.full || 0); k++) p.items.push(this.pick(FULL));
+    for (let k = 0; k < (n.rare || 0); k++) p.items.push(this.pick(RARE));
+    for (let k = 0; k < (n.emblem || 0); k++) {
+      const tr = traitsOf(p.board), top = Object.keys(tr).sort((a, b) => tr[b].n - tr[a].n)[0];
+      p.items.push((k === 0 && tr[top].n && EMBLEMS.find((e) => COMBOS[e].trait === top)) || this.pick(EMBLEMS));
+    }
+    for (const [cost, star] of n.units || []) this.gift(p, this.takeFromPool(cost, p, 3 ** (star - 1)), cost, star);
+    if (n.copy) {
+      const best = [...p.board, ...p.bench].filter((u) => u && u.star < 3).sort((a, b) => UNITS[b.id].cost * b.star - UNITS[a.id].cost * a.star)[0]?.id;
+      for (let k = 0; k < n.copy; k++) if (best && this.pool[best] > 0) { this.pool[best]--; this.gift(p, best, UNITS[best].cost, 1); } else p.gold += 3;
+    }
+  }
+  /** Donne une unité déjà sortie de la réserve ; si le banc est plein, donne sa valeur en or */
+  gift(p, id, cost, star) {
+    if (id && this.giveUnit(p, id, star)) return;
+    if (id) this.pool[id] += 3 ** (star - 1);
+    p.gold += cost * 3 ** (star - 1);
+  }
+  /** Effets de début de manche */
+  augRound(p) {
+    if (!p.augs.length) return;
+    p.rounds++;
+    p.free += this.aug(p, 'roundFree');
+    p.hp = Math.min(Math.max(p.hp, RULES.startHp), p.hp + this.aug(p, 'roundHp'));
+    if (this.aug(p, 'clearMind') && !p.bench.some(Boolean)) this.addXp(p, this.aug(p, 'clearMind'));
+    if (this.aug(p, 'pandora')) p.items = p.items.map((i) => (COMPS.includes(i) ? this.pick(COMPS) : i));
+    if (this.aug(p, 'forge') && (p.forge = (p.forge || 0) + 1) % this.aug(p, 'forge') === 0) p.items.push(this.pick(COMPS));
   }
 
   // ── Carrousel ──
@@ -161,11 +219,11 @@ export class Game {
 
   // ── Combat ──
   startCombat() {
-    for (const p of this.alive()) { this.autoFill(p); p.ready = false; }
+    for (const p of this.alive()) { if (p.choice) this.takeAugment(p, Math.floor(this.random() * 3)); this.autoFill(p); p.ready = false; } // pas choisi à temps : au hasard
     const al = this.alive(), type = roundType(this.stage, this.round);
     const snap = (p) => p.board.map(({ uid, id, star, r, c, items }) => ({ uid, id, star, r, c, items: items.slice() }));
     this.fights = [];
-    const add = (a, b, ghost, ub) => this.fights.push({ a: a.id, b: b?.id ?? null, ghost, seed: Math.floor(this.random() * 2 ** 31), ua: snap(a), ub });
+    const add = (a, b, ghost, ub) => this.fights.push({ a: a.id, b: b?.id ?? null, ghost, seed: Math.floor(this.random() * 2 ** 31), ua: snap(a), ub, aa: a.augs.slice(), ab: b ? b.augs.slice() : [] });
     if (type === 'pve') {
       const m = monstersFor(this.stage, this.round);
       const k = this.stage > 6 ? 1 + (this.stage - 6) * 0.4 : 1;
@@ -175,8 +233,8 @@ export class Game {
     }
     let longest = 3;
     for (const f of this.fights) {
-      const s = new Sim({ seed: f.seed, a: f.ua, b: f.ub }).run();
-      f.res = { winner: s.winner, left: [s.survivors(0), s.survivors(1)], dur: s.t };
+      const s = new Sim({ seed: f.seed, a: f.ua, b: f.ub, aa: f.aa, ab: f.ab }).run();
+      f.res = { winner: s.winner, left: [s.survivors(0), s.survivors(1)], killed: [s.losses(1), s.losses(0)], dur: s.t };
       if (this.fights.length === 1 || [f.a, f.ghost ? null : f.b].some((id) => id && !this.player(id).bot)) longest = Math.max(longest, s.t);
     }
     this.fightsId++;
@@ -207,9 +265,10 @@ export class Game {
     let found = 0;
     if (pve) { for (let i = 0; i < m.drops; i++) if (this.random() < m.chance) found++; found = Math.max(m.min, found); }
     const base = RULES.stageDamage[Math.min(this.stage, RULES.stageDamage.length - 1)];
-    const settle = (p, won, foesLeft) => {
+    const settle = (p, won, foesLeft, kills) => {
       const dmg = won ? 0 : pve ? (this.stage === 1 ? 0 : foesLeft) : base + foesLeft;
       p.hp = Math.max(0, p.hp - dmg);
+      if (!p.hp && this.aug(p, 'secondLife') && !p.saved) { p.saved = true; p.hp = this.aug(p, 'secondLife'); }
       p.note = { won, dmg };
       if (pve) {
         const n = won ? found : Math.floor(found / 2);
@@ -221,10 +280,14 @@ export class Game {
         if (won) { p.gold += 1; p.note.gold = 1; }
         p.streak = won ? Math.max(1, p.streak + 1) : Math.min(-1, p.streak - 1);
       }
+      let extra = !pve && !won ? this.aug(p, 'lossGold') : 0;
+      const rate = this.aug(p, 'killGold');
+      if (rate) for (let i = 0; i < kills; i++) if (this.random() < rate) extra++;
+      if (extra) { p.gold += extra; p.note.gold = (p.note.gold || 0) + extra; }
     };
     for (const f of this.fights) {
-      settle(this.player(f.a), f.res.winner === 0, f.res.left[1]);
-      if (f.b && !f.ghost) settle(this.player(f.b), f.res.winner === 1, f.res.left[0]);
+      settle(this.player(f.a), f.res.winner === 0, f.res.left[1], f.res.killed[0]);
+      if (f.b && !f.ghost) settle(this.player(f.b), f.res.winner === 1, f.res.left[0], f.res.killed[1]);
     }
     const dead = this.alive().filter((p) => p.hp <= 0).sort((a, b) => before.get(a.id) - before.get(b.id));
     // Le meilleur des derniers éliminés ensemble est déclaré vainqueur
@@ -238,7 +301,7 @@ export class Game {
     this.onChange();
   }
   eliminate(p, place) {
-    p.alive = false; p.place = place;
+    p.alive = false; p.place = place; p.choice = null;
     for (const u of [...p.board, ...p.bench]) if (u) this.pool[u.id] += 3 ** (u.star - 1);
     p.shop.forEach((id) => { if (id) this.pool[id]++; });
     p.last = p.board; p.shop = []; p.bench.fill(null); p.board = [];
@@ -246,22 +309,26 @@ export class Game {
 
   // ── Réserve et boutique ──
   pick(l) { return l[Math.floor(this.random() * l.length)]; }
-  takeFromPool(cost) {
-    const ids = Object.keys(UNITS).filter((id) => UNITS[id].cost === cost);
+  /** Le joueur a déjà cette unité en 3 étoiles */
+  maxed(p, id) { return [...p.board, ...p.bench].some((u) => u?.id === id && u.star === 3); }
+  /** Tire une unité dans la réserve commune. p : joueur dont on écarte les unités déjà 3 étoiles ; n : exemplaires retirés */
+  takeFromPool(cost, p = null, take = 1) {
+    const ids = Object.keys(UNITS).filter((id) => UNITS[id].cost === cost && this.pool[id] >= take && !(p && this.maxed(p, id)));
     let n = ids.reduce((s, id) => s + this.pool[id], 0);
     if (n <= 0) return null;
     n = Math.floor(this.random() * n);
-    for (const id of ids) { n -= this.pool[id]; if (n < 0) { this.pool[id]--; return id; } }
+    for (const id of ids) { n -= this.pool[id]; if (n < 0) { this.pool[id] -= take; return id; } }
     return null;
   }
   roll(p) {
     p.shop.forEach((id) => { if (id) this.pool[id]++; });
-    p.shop = Array.from({ length: RULES.shopSize }, () => {
-      let x = this.random() * 100, cost = 1;
-      for (const [i, o] of RULES.odds[p.level].entries()) { if (x < o) { cost = i + 1; break; } x -= o; }
-      for (let c = cost; c > 0; c--) { const id = this.takeFromPool(c); if (id) return id; }
-      return null;
-    });
+    p.shop = Array.from({ length: RULES.shopSize }, () => this.shopUnit(p));
+  }
+  shopUnit(p) {
+    let x = this.random() * 100, cost = 1;
+    for (const [i, o] of RULES.odds[p.level].entries()) { if (x < o) { cost = i + 1; break; } x -= o; }
+    for (let c = cost; c > 0; c--) { const id = this.takeFromPool(c, p); if (id) return id; }
+    return null;
   }
   addXp(p, n) {
     if (p.level >= RULES.maxLevel) return;
@@ -269,13 +336,13 @@ export class Game {
     while (p.level < RULES.maxLevel && p.xp >= xpNeeded(p.level)) { p.xp -= xpNeeded(p.level); p.level++; }
     if (p.level >= RULES.maxLevel) p.xp = 0;
   }
-  giveUnit(p, id) {
-    const u = { uid: this.uid++, id, star: 1, items: [], r: null, c: null };
+  giveUnit(p, id, star = 1) {
+    const u = { uid: this.uid++, id, star, items: [], r: null, c: null };
     const i = p.bench.indexOf(null);
     if (i >= 0) p.bench[i] = u;
     else {
       // Banc plein : autorisé seulement si l'achat complète un trio
-      if (this.mergeable(p).filter((x) => x.id === id && x.star === 1).length < 2) return false;
+      if (this.mergeable(p).filter((x) => x.id === id && x.star === star).length < 2 || star === 3) return false;
       p.bench.push(u);
     }
     this.merge(p);
@@ -292,6 +359,8 @@ export class Game {
         const [keep, ...rest] = g.slice(0, 3);
         for (const u of rest) { for (const it of u.items) this.addItemTo(p, keep, it); this.removeUnit(p, u); }
         keep.star++; p.merged = { uid: keep.uid, n: (p.merged?.n || 0) + 1 };
+        // 3 étoiles atteintes : les exemplaires encore en boutique sont remplacés
+        if (keep.star === 3) p.shop = p.shop.map((id) => { if (id !== keep.id) return id; this.pool[id]++; return this.shopUnit(p); });
         again = true; break;
       }
     }
@@ -313,7 +382,7 @@ export class Game {
   /** Nombre d'unités autorisées sur le terrain : niveau + couronnes possédées */
   cap(p) {
     const own = [...p.items, ...[...p.board, ...p.bench].flatMap((u) => u?.items || [])];
-    return p.level + own.filter((i) => COMBOS[i]?.crown).length;
+    return p.level + own.filter((i) => COMBOS[i]?.crown).length + this.aug(p, 'cap');
   }
   removeUnit(p, u) {
     const i = p.bench.indexOf(u);
@@ -340,21 +409,29 @@ export class Game {
     const onBoard = (u) => p.board.includes(u);
     switch (m.t) {
       case 'pick': this.draftPick(p.id, m.i | 0); return;
-      case 'ready': if (this.phase === 'plan') p.ready = !p.ready; return;
+      case 'ready': if (p.choice) return 'Choisis d’abord une optimisation'; if (this.phase === 'plan') p.ready = !p.ready; return;
       case 'lock': p.locked = !p.locked; return;
       case 'reroll':
-        if (p.gold < RULES.reroll) return "Pas assez d'or";
-        p.gold -= RULES.reroll; this.roll(p); return;
+        if (p.free > 0) p.free--;
+        else if (p.gold < RULES.reroll) return "Pas assez d'or";
+        else p.gold -= RULES.reroll;
+        if (this.aug(p, 'ticket') && this.random() < this.aug(p, 'ticket')) p.free++;
+        this.roll(p); return;
+      case 'aug': if (p.choice && [0, 1, 2].includes(m.i)) this.takeAugment(p, m.i); return;
+      case 'augroll': // une relance par emplacement
+        if (!p.choice || ![0, 1, 2].includes(m.i) || p.choice.used[m.i]) return;
+        p.choice.used[m.i] = true; p.choice.opts[m.i] = this.drawAugment(p, p.choice.tier); return;
       case 'xp':
         if (p.level >= RULES.maxLevel) return 'Niveau maximum atteint';
         if (p.gold < RULES.xpCost) return "Pas assez d'or";
-        p.gold -= RULES.xpCost; this.addXp(p, RULES.xpGain); return;
+        p.gold -= RULES.xpCost; this.addXp(p, RULES.xpGain + this.aug(p, 'xpBuy')); return;
       case 'buy': {
         const id = p.shop[m.i | 0];
         if (!id) return;
         if (p.gold < UNITS[id].cost) return "Pas assez d'or";
-        if (!this.giveUnit(p, id)) return 'Banc plein';
-        p.gold -= UNITS[id].cost; p.shop[m.i | 0] = null; return;
+        p.shop[m.i | 0] = null; // vidé avant : une fusion en 3 étoiles peut renouveler la boutique
+        if (!this.giveUnit(p, id)) { p.shop[m.i | 0] = id; return 'Banc plein'; }
+        p.gold -= UNITS[id].cost; return;
       }
       case 'sell': {
         const u = this.find(p, m.uid);
@@ -411,14 +488,15 @@ export class Game {
       left: this.phase === 'end' ? 0 : Math.max(0, this.deadline - t), total: this.deadline - this.phaseStart,
       players: this.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, bot: p.bot, connected: p.connected, hp: p.hp, level: p.level, cap: this.cap(p),
         streak: p.streak, chests: interestOf(p.gold), alive: p.alive, place: p.place, ready: p.ready, note: ['result', 'end'].includes(this.phase) ? p.note : null,
-        board: p.board, bench: p.bench, last: this.phase === 'end' ? p.last : undefined, traits: traitsOf(p.board) })),
+        board: p.board, bench: p.bench, augs: p.augs, last: this.phase === 'end' ? p.last : undefined, traits: traitsOf(p.board) })),
       draft: this.draft && { offers: this.draft.offers, order: this.draft.order, released: this.draft.released, next: Math.max(0, this.draft.nextAt - t) },
-      me: me && { gold: me.gold, xp: me.xp, xpNext: xpNeeded(me.level), shop: me.shop, locked: me.locked, items: me.items, income: me.income, merged: me.merged },
+      me: me && { gold: me.gold, xp: me.xp, xpNext: xpNeeded(me.level), shop: me.shop, locked: me.locked, items: me.items, income: me.income, merged: me.merged,
+        free: me.free, choice: me.choice, interestMax: 5 + this.aug(me, 'interest'), xpGain: RULES.xpGain + this.aug(me, 'xpBuy') },
     };
   }
   fightsView() {
     return { t: 'fights', id: this.fightsId, elapsed: (this.now() - this.phaseStart) * this.speed,
-      fights: this.fights.map(({ a, b, ghost, seed, ua, ub }) => ({ a, b, ghost, seed, ua, ub })) };
+      fights: this.fights.map(({ a, b, ghost, seed, ua, ub, aa, ab }) => ({ a, b, ghost, seed, ua, ub, aa, ab })) };
   }
 }
 export { DT };

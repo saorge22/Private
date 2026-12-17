@@ -1,5 +1,6 @@
 // Dessin du plateau : unités, combats, effets des capacités.
 import { UNITS, MOBS, COMPONENTS, COMBOS, TRAITS, isComponent, monstersFor, unitImg, cardImg, traitImg } from '/shared/data.js';
+import { AUGMENTS, augImg } from '/shared/augments.js';
 import { SPRITES } from '/shared/sprites.js';
 import { Sim, mirror } from '/shared/sim.js';
 import { W, H, cell, BENCH, BENCH_TOP, ITEMS, CHESTS, CHESTS_TOP, hexPath } from './geo.js';
@@ -31,10 +32,10 @@ export async function loadImages(progress) {
   const jobs = [...Object.keys(UNITS).map((id) => ['u:' + id, unitImg(id)]), ...Object.keys(COMPONENTS).map((id) => ['i:' + id, `/img/items/${id}.svg`]),
     ...Object.keys(MOBS).map((id) => ['u:' + id, `/img/monstres/${id}.svg`]), ['coffre', '/img/coffre.svg'], ['map', '/img/map.jpg'],
     // utilisées par la boutique et les fiches : chargées avant la partie pour ne jamais s'afficher vides
-    ...Object.keys(UNITS).map((id) => ['c:' + id, cardImg(id)]), ...Object.keys(UNITS).filter((id) => UNITS[id].color).map((id) => ['s:' + id, cardImg(id, 'shop')]), ...Object.keys(TRAITS).map((id) => ['t:' + id, traitImg(id)])];
+    ...Object.keys(UNITS).map((id) => ['c:' + id, cardImg(id)]), ...Object.keys(TRAITS).map((id) => ['t:' + id, traitImg(id)]), ...Object.keys(AUGMENTS).map((id) => ['a:' + id, augImg(id)])];
   let n = 0;
   await Promise.all(jobs.map(async ([k, src]) => { img[k] = await load(src); progress(++n / jobs.length); }));
-  for (const id of [...Object.keys(MOBS), ...Object.keys(UNITS).filter((k) => UNITS[k].color)]) img['u:' + id] = raster(img['u:' + id], 420, 420);
+  for (const id of Object.keys(MOBS)) img['u:' + id] = raster(img['u:' + id], 420, 420);
   img.coffre = raster(img.coffre, 240, 200);
   for (const id of [...Object.keys(UNITS), ...Object.keys(MOBS)]) { // silhouette blanche pour l'éclat d'impact
     const c = document.createElement('canvas'), S = spriteOf(id); c.width = S.w; c.height = S.h;
@@ -67,7 +68,7 @@ function drawUnit(o) {
     ctx.beginPath(); ctx.ellipse(o.x, o.y + 3, 33 * o.s, 12 * o.s, 0, 0, TAU); ctx.stroke();
   }
   ctx.globalAlpha = al;
-  const face = UNITS[sid]?.color ? 1 : (o.face || 1) * (FACING[sid] || 1), /* un chiffre ne se retourne pas */ br = Math.sin((o.t || 0) * 2.6 + (o.seed || 0) * 1.7) * 0.014;
+  const face = (o.face || 1) * (FACING[sid] || 1), br = Math.sin((o.t || 0) * 2.6 + (o.seed || 0) * 1.7) * 0.014;
   ctx.translate(o.x + (o.ox || 0), o.y + 6 * o.s + (o.oy || 0));
   if (o.rot) ctx.rotate(o.rot);
   ctx.scale(face * (1 - br) * (o.sx || 1), (1 + br) * (o.sy || 1));
@@ -128,7 +129,7 @@ const castColor = (u) => (u.def.traits[0] ? TRAITS[u.def.traits[0]].color : '#ff
 export class Fight {
   constructor(f, elapsedMs, viewer) {
     this.f = f; this.flip = f.b === viewer && f.a !== viewer;
-    this.sim = new Sim({ seed: f.seed, a: f.ua, b: f.ub });
+    this.sim = new Sim({ seed: f.seed, a: f.ua, b: f.ub, aa: f.aa, ab: f.ab });
     this.start = performance.now() - elapsedMs; this.fx = []; this.nums = []; this.parts = []; this.vis = new Map(); this.done = 0;
   }
   side(u) { return this.flip ? 1 - u.side : u.side; } // 0 = en bas de l'écran

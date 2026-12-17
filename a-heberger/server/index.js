@@ -59,7 +59,7 @@ const server = http.createServer(async (req, res) => {
       try { return json(200, await discordLogin(String(JSON.parse(body).code))); } catch (e) { console.error('Connexion Discord :', e.message); return json(401, { error: 'Connexion Discord refusée' }); }
     }
     const gen = generated(path);
-    if (gen) { res.writeHead(200, { 'Content-Type': MIME['.svg'], 'Cache-Control': 'public, max-age=300' }); return res.end(gen); }
+    if (gen) { res.writeHead(200, { 'Content-Type': gen.type, 'Cache-Control': 'public, max-age=3600' }); return res.end(gen.data); }
     if (path === '/') path = '/index.html';
     const shared = path.startsWith('/shared/'), base = join(ROOT, shared ? 'shared' : 'public');
     const file = normalize(join(base, shared ? path.slice(7) : path));

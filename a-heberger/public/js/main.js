@@ -118,10 +118,10 @@ function hovered() {
   }
   const e = document.elementFromPoint(over.x, over.y);
   if (e && e !== cv) {
-    const q = e.closest('[data-item],[data-unit]');
+    const q = e.closest('[data-item],[data-unit],[data-aug]');
     if (!q) return null;
     const a = pt({ clientX: q.getBoundingClientRect().left, clientY: q.getBoundingClientRect().top }), b = pt({ clientX: q.getBoundingClientRect().right, clientY: q.getBoundingClientRect().bottom });
-    return { key: 'el' + (q.dataset.item || q.dataset.unit) + Math.round(a.x) + ',' + Math.round(a.y), item: q.dataset.item, unit: q.dataset.unit, star: +q.dataset.star || 0, box: { l: a.x, t: a.y, r: b.x, b: b.y } };
+    return { key: 'el' + (q.dataset.item || q.dataset.unit || q.dataset.aug) + Math.round(a.x) + ',' + Math.round(a.y), item: q.dataset.item, unit: q.dataset.unit, aug: q.dataset.aug, star: +q.dataset.star || 0, box: { l: a.x, t: a.y, r: b.x, b: b.y } };
   }
   if (!e || !S.phase || ['lobby', 'end'].includes(S.phase)) return null;
   const h = hitAt(mouse);

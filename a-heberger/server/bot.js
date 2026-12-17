@@ -1,5 +1,13 @@
 // Intelligence des bots : ils passent par les mêmes actions que les joueurs.
 import { UNITS, RULES, COMPONENTS, TRAITS, traitsOf, unitTraits } from '../shared/data.js';
+import { AUGMENTS } from '../shared/augments.js';
+
+/** Choix d'une optimisation : plutôt de l'économie au début, plutôt du combat ensuite */
+export function botAugment(g, p) {
+  const score = (id) => { const a = AUGMENTS[id]; return g.random() * 2 + (g.stage < 3 ? (a.now || a.eco ? 0.6 : 0) : a.stat || a.fx || a.now?.full || a.eco?.cap ? 1.2 : 0) + (a.eco?.cap ? 2 : 0); };
+  const { opts } = p.choice;
+  g.playerAct(p, { t: 'aug', i: [0, 1, 2].sort((a, b) => score(opts[b]) - score(opts[a]))[0] });
+}
 
 const GOAL = [0, 2, 5, 6, 8, 9, 9]; // niveau visé par étape
 const OFFENSIVE = ['epee', 'arc', 'baguette', 'larme'];
@@ -29,7 +37,7 @@ export function botPlan(g, p) {
   shopping();
   while (p.level < goal && p.gold >= RULES.xpCost + (urgent ? 4 : reserve / 2)) act({ t: 'xp' });
   while (p.level < RULES.maxLevel && p.gold > 60) act({ t: 'xp' });
-  for (let i = 0; i < 12 && p.gold >= reserve + (g.stage === 1 ? 99 : 6); i++) { act({ t: 'reroll' }); shopping(); }
+  for (let i = 0; i < 12 && (p.free > 0 || p.gold >= reserve + (g.stage === 1 ? 99 : 6)); i++) { act({ t: 'reroll' }); shopping(); }
 
   // Terrain : les meilleures unités, une seule de chaque
   // en comptant ce que chacune apporte aux familles de l'équipe

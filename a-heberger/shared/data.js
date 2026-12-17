@@ -113,11 +113,11 @@ export const UNITS = {
       txt: 'Fige TOUS les ennemis {s} s et leur inflige {d*} dégâts magiques. Remonte le temps pour ses alliés : ils récupèrent {h} % de leurs PV max.' },
   },
 };
-// ── Unités sans illustration pour le moment ──
-// color : couleur du carré provisoire. Pour mettre un skin : voir README (« Ajouter un skin »).
+// ── Unités dessinées par tools/make_skins.mjs ──
+// color : couleur principale. Pour mettre ta propre image : voir README (« Remplacer un skin »).
 // N(nom, prix, familles, rôle, couleur, [PV, attaque, vitesse, armure, résistance, portée], mana, projectile, nom du sort, valeurs, texte)
 const N = (name, cost, traits, role, color, [hp, ad, as, armor, mr, range], mana, proj, sort, v, txt) =>
-  ({ name, cost, traits: traits.split(' '), role, color, size: 50 + cost * 3, hp, ad, as, armor, mr, range, mana, ...(proj && { proj }), ability: { name: sort, v, txt }, art: { w: 420, h: 420, ax: 210, ay: 402, bw: 310, bh: 310 } });
+  ({ name, cost, traits: traits.split(' '), role, color, size: 70 + cost * 5, hp, ad, as, armor, mr, range, mana, ...(proj && { proj }), ability: { name: sort, v, txt }, art: { w: 420, h: 420, ax: 214, ay: 400, bw: 300, bh: 360 } });
 Object.assign(UNITS, {
   // 1 pièce
   squelette: N('Soldat Squelette', 1, 'mortvivant guerrier', 'Combattant', '#b9ad8c', [630, 52, 0.7, 30, 30, 1], [0, 60], null, 'Coup d’os', { d: [235, 350, 555], b: [22, 26, 35] },
@@ -308,7 +308,7 @@ export function itemStats(id) {
 // ── Règles de la partie ──
 export const RULES = {
   maxPlayers: 8, startHp: 100, benchSize: 9, itemMax: 18, shopSize: 5, maxLevel: 9,
-  planTime: 32, firstPlanTime: 25, draftStep: 4, draftLast: 8, resultTime: 4,
+  planTime: 32, firstPlanTime: 25, draftStep: 4, draftLast: 8, resultTime: 4, augTime: 25, // augTime : temps ajouté quand il faut choisir une optimisation
   rareChance: 0.07, // chance qu'un objet de monstre soit une spatule ou une poêle (à partir de l'étape 2)
   reroll: 2, xpCost: 4, xpGain: 4, xpPerRound: 2,
   // XP nécessaire pour passer du niveau N au suivant
@@ -327,7 +327,7 @@ export function sellValue(u) {
   return c === 1 || u.star === 1 ? c * n : c * n - 1;
 }
 // Coffres d'intérêts : un par tranche de 10 or gardée, 5 au maximum
-export const interestOf = (gold) => Math.min(5, Math.floor(gold / 10));
+export const interestOf = (gold, max = 5) => Math.min(max, Math.floor(gold / 10));
 export const streakGold = (s) => { s = Math.abs(s); return s >= 5 ? 3 : s >= 4 ? 2 : s >= 2 ? 1 : 0; };
 
 // Familles d'une unité : les siennes + celles de ses emblèmes
@@ -345,9 +345,9 @@ export function traitBonus(list, tr) {
   return { ap: v('magicien', 'ap') + v('draconique', 'ap'), hp: v('sylvestre', 'hp') + v('draconique', 'hp'), armor: v('rempart', 'res'), mr: v('rempart', 'res'),
     ad: v('tireur', 'ad') + v('draconique', 'ad'), as: TRAITS.celeste.as[tr.celeste.lvl] };
 }
-// Images : les unités sans illustration et les icônes de famille dessinées sont fabriquées par le serveur (server/placeholders.js)
-export const unitImg = (id) => (UNITS[id].color ? `/img/gen/unit-${id}.svg` : `/img/units/${id}.webp`);
-export const cardImg = (id, kind = 'card') => (UNITS[id].color ? `/img/gen/${kind}-${id}.svg` : `/img/cards/${id}.webp`);
+// Images : les unités dessinées par tools/make_skins.mjs et les icônes sont fournies par server/placeholders.js
+export const unitImg = (id) => (UNITS[id].color ? `/img/gen/unit-${id}.webp` : `/img/units/${id}.webp`);
+export const cardImg = (id) => (UNITS[id].color ? `/img/gen/card-${id}.webp` : `/img/cards/${id}.webp`);
 export const traitImg = (t) => (TRAITS[t].glyph ? `/img/gen/trait-${t}.svg` : `/img/trait-${t}.webp`);
 
 // ── Monstres ── (n'apparaissent jamais en boutique ; art : repères de l'image public/img/monstres/<id>.svg)
